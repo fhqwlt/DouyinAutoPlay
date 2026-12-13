@@ -211,34 +211,32 @@ public class AutoPlayService extends AccessibilityService {
 
     private void clickSwitchOf(AccessibilityNodeInfo textNode) {
         AccessibilityNodeInfo sw = findSwitchNear(textNode);
-        boolean ok;
+        boolean targetOn;
+        String msg;
         if (sw == null) {
-            // 兜底：点文本行右侧那片空白
+            // 兜底：点文本行右侧那片空白。拿不到开关状态，只能按“切一下”处理。
             Rect r = new Rect();
             textNode.getBoundsInScreen(r);
-            int x = r.right + (screenW - r.right) / 2;
-            int y = r.centerY();
-            tap(x, y);
-            ok = true;
-        } else if (sw.isChecked()) {
-            ok = true;
-            toast("连播本来就是开着的");
+            tap(r.right + (screenW - r.right) / 2, r.centerY());
+            msg = "已切换自动连播";
         } else {
-            ok = sw.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            // 开关当前是开的就关掉，是关的就打开——长按一次永远等于“切一下”。
+            targetOn = !sw.isChecked();
+            boolean ok = sw.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             if (!ok) {
                 Rect r = new Rect();
                 sw.getBoundsInScreen(r);
                 tap(r.centerX(), r.centerY());
-                ok = true;
             }
+            msg = targetOn ? "已开启自动连播" : "已关闭自动连播";
         }
-        final boolean done = ok;
+        final String done = msg;
         H.postDelayed(new Runnable() {
             @Override
             public void run() {
                 performGlobalAction(GLOBAL_ACTION_BACK);
                 busy = false;
-                if (done) toast("已开启自动连播");
+                toast(done);
             }
         }, 400);
     }
@@ -297,7 +295,8 @@ public class AutoPlayService extends AccessibilityService {
 
     // ───────────────────────── 手势 ─────────────────────────
 
-    private void longPress(int x, int y, int ms) {
+    /** 供隐形热区使用：长按期间把按压交给抖音，让它照常倍速播放。 */
+    void longPress(int x, int y, int ms) {
         Path p = new Path();
         p.moveTo(x, y);
         GestureDescription.StrokeDescription st =
