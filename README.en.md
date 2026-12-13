@@ -18,12 +18,12 @@ Package: `DouyinAutoPlay.apk` (minSdk 26 / targetSdk 34, signed, ~29 KB)
 
 Douyin does have an "Auto-play" toggle, but it's buried on the **second screen of the long-press menu**, and it is **session-scoped** — every cold start resets it to off. So you have to long-press, swipe down, and tap the switch again each time.
 
-This app maps that whole sequence onto an invisible hot zone: a **34dp transparent square sitting exactly on the right-side heart (like) button**.
+This app maps that whole sequence onto an invisible hot zone: a **40dp transparent square sitting exactly on the right-side heart (like) button**.
 
 | What you do | What actually happens |
 |---|---|
 | Short tap | Forwarded to Douyin → normal like (heart turns red) |
-| Long-press 0.6 s | One short vibration → auto long-press, swipe the menu down, toggle Auto-play on, close the menu |
+| Long-press 0.6 s | One short vibration → **on release** it auto long-presses, swipes the menu down, **toggles** Auto-play (on → off, off → on), closes the menu |
 | Swipe up starting from the hot zone | Normal next-video swipe, gesture is not swallowed |
 
 **There is no visible icon at all.** While watching, you cannot see it. Only you know to press that spot.
@@ -88,7 +88,7 @@ It is self-signed (RSA 2048, valid until 2056) and not on any store:
 - **Douyin foreground only.** Switching to WeChat or the launcher removes the hot zone and the mask.
 - **Foreground is re-checked right before triggering** — if Douyin isn't in front, the press is ignored.
 - **Landscape content pages** shift the right-side buttons up by about 9% of the screen height, so the hot zone (placed by portrait ratio) usually misses there — deliberately. A no-op is better than a wrong tap.
-- The hot zone is 34dp wide, so in landscape it can at worst land on the like count, never open the comments panel.
+- The hot zone is 40dp wide, so in landscape it can at worst land on the like count, never open the comments panel.
 - Adding the app to your battery whitelist is recommended (Flyme: Settings → Battery → App background management → allow background running).
 
 ### About "advance when the video ends"
@@ -107,7 +107,7 @@ Douyin: 41.3.0 (versionCode 410301)
 | Test | Result |
 |---|---|
 | Short tap on hot zone | Heart turns red, like registered, exact hit |
-| Long-press 0.9 s | One vibration, toast "Auto-play enabled", menu closed, video stays put |
+| Long-press 0.9 s | One vibration, toast "Auto-play enabled / disabled", menu closed, video stays put |
 | Swipe up from hot zone | Advances normally, gesture not swallowed |
 | Mask 6% / 80% | Tab bar dimmed, icons still faintly visible |
 | Mask 6% / 100% | Entire strip pure black, max pixel brightness 6/255 |
@@ -121,7 +121,7 @@ Douyin: 41.3.0 (versionCode 410301)
 1. **Never trigger while the finger is still down.** Injecting the gesture right at the 600 ms mark got swallowed by the ongoing touch, and the follow-up menu swipe landed on the video stream → accidental page turn. Firing **150 ms after the finger lifts** fixed it.
 2. **Never swipe blindly.** The menu is verified by its own labels ("Report", "Not interested") before scrolling; if it didn't open, the long-press is retried.
 3. **`uiautomator dump` fails on the video page** (`could not get idle state`) — pause the video first.
-4. **Flyme doesn't report the foreground package via `mCurrentFocus`** (it keeps returning `SplashActivity`); `dumpsys activity activities` / `ResumedActivity` is needed.
+5. **Flyme doesn't report the foreground package via `mCurrentFocus`** (it keeps returning `SplashActivity`); `dumpsys activity activities` / `ResumedActivity` is needed.
 5. **`onAccessibilityEvent` is never dispatched on Flyme**, so foreground detection is polling (a 600 ms string comparison, no screenshots).
 6. **Three hand-drawn Canvas arrow versions all failed** (overlap highlights, wrong geometry, looked like hooks) — which is why the final design is an invisible hot zone.
 7. **`View.setAlpha()` never reaches true black**; alpha must go into the background color, plus two windows to bypass the ROM's 90% ceiling.
@@ -140,7 +140,7 @@ DouyinAutoPlay\
   AndroidManifest.xml
   src\com\zbright\douyinplay\
     AutoPlayService.java   accessibility service: foreground watch, gesture chain, mask scheduling
-    OverlayBall.java       34dp invisible hot zone (tap / swipe / long-press)
+    OverlayBall.java       40dp invisible hot zone (tap / swipe / long-press)
     BottomMask.java        bottom double-layer black mask
     MainActivity.java      settings screen (built in code, no XML layout)
   res\...
