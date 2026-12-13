@@ -32,7 +32,7 @@ public class OverlayBall {
     private static final Handler H = new Handler(Looper.getMainLooper());
 
     /** 热区边长(dp)。比心形按钮略大，同时限制在邻居按钮之外。 */
-    private static final int HOT_DP = 34;
+    private static final int HOT_DP = 40;
     /** 点赞按钮在屏幕上的相对位置（按 1440x3200 实测标定）。 */
     private static final float REL_X = 0.902f;
     private static final float REL_Y = 0.5525f;
@@ -141,8 +141,8 @@ public class OverlayBall {
                             @Override
                             public void run() {
                                 fired = true;
-                                // 只做"识别到长按"的反馈，真正的动作等手指抬起后再执行，
-                                // 否则注入的手势会和当前这根手指的触摸打架。
+                                // 只做"识别到长按"的反馈；手指还按着的时候往抖音注入任何手势都会被
+                                // 系统丢掉（用户触摸未结束，注入手势会被取消），所以动作统一等抬手后做。
                                 buzz(svc);
                             }
                         };
