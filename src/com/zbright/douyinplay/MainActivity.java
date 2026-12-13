@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("长按右侧爱心，替你打开「自动连播」");
+        sub.setText("长按右侧爱心，开 / 关「自动连播」（长按时抖音照常倍速）");
         sub.setTextSize(14f);
         sub.setTextColor(0xFF6B6F76);
         sub.setPadding(0, dp(4), 0, dp(24));
