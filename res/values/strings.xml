@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">免ROOT抖音防烧屏</string>
+    <string name="service_label">免ROOT抖音防烧屏 · 服务</string>
+    <string name="service_desc">免 ROOT 的抖音辅助工具：右侧爱心位置长按可打开“自动连播”，底部加一层黑色遮罩防止 OLED 烧屏。服务只做两件事：读取当前前台是不是抖音、代你执行长按与点击。</string>
+</resources>
