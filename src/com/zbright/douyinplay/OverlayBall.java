@@ -44,18 +44,38 @@ public class OverlayBall {
         return showing;
     }
 
-    public static void show(AutoPlayService svc) {
-        if (showing || transitioning) return;
+    /** 由服务每轮传入点赞按钮的实时中心点，热区跟着按钮走。 */
+    public static void show(AutoPlayService svc, int cx, int cy) {
+        if (transitioning) return;
         if (!Settings.canDrawOverlays(svc)) return;
-        wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
-        if (wm == null) return;
+        if (wm == null) {
+            wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) return;
+        }
         if (hot == null) build(svc);
         if (lp == null) return;
-        try {
-            wm.addView(hot, lp);
-            showing = true;
-        } catch (Throwable t) {
-            showing = false;
+
+        int size = dp(svc, HOT_DP);
+        int nx = cx - size / 2;
+        int ny = cy - size / 2;
+        // 先比后改：旧值必须在覆盖 lp 之前取，否则永远判定为"没移动"。
+        // 阈值 6px：位置抖动一点点就 relayout 会把正在进行的触摸流打断。
+        boolean moved = (Math.abs(nx - lp.x) > 6 || Math.abs(ny - lp.y) > 6);
+        lp.x = nx;
+        lp.y = ny;
+
+        if (!showing) {
+            try {
+                wm.addView(hot, lp);
+                showing = true;
+            } catch (Throwable t) {
+                showing = false;
+            }
+        } else if (moved) {
+            try {
+                wm.updateViewLayout(hot, lp);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -113,16 +133,9 @@ public class OverlayBall {
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
 
-        // 换用新的偏好文件名，避免沿用旧版本存下的浮球坐标
-        SharedPreferences sp = svc.getSharedPreferences("hotzone", Context.MODE_PRIVATE);
-        int sx = sp.getInt("x", -1);
-        int sy = sp.getInt("y", -1);
-        if (sx < 0 || sy < 0) {
-            sx = (int) (dm.widthPixels * REL_X) - size / 2;
-            sy = (int) (dm.heightPixels * REL_Y) - size / 2;
-        }
-        lp.x = sx;
-        lp.y = sy;
+        // 先按比例放一个初始位置，第一轮轮询就会被真实的点赞按钮坐标覆盖。
+        lp.x = (int) (dm.widthPixels * REL_X) - size / 2;
+        lp.y = (int) (dm.heightPixels * REL_Y) - size / 2;
 
         hot.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY;
@@ -137,6 +150,7 @@ public class OverlayBall {
                         downY = e.getRawY();
                         moved = false;
                         fired = false;
+                        Debug.log("ball DOWN " + (int) downX + "," + (int) downY);
                         longPress = new Runnable() {
                             @Override
                             public void run() {
@@ -144,28 +158,31 @@ public class OverlayBall {
                                 // 只做"识别到长按"的反馈；手指还按着的时候往抖音注入任何手势都会被
                                 // 系统丢掉（用户触摸未结束，注入手势会被取消），所以动作统一等抬手后做。
                                 buzz(svc);
+                                Debug.log("LONG");
                             }
                         };
-                        H.postDelayed(longPress, LONG_PRESS_MS);
+                        Timer.h().postDelayed(longPress, LONG_PRESS_MS);
                         return true;
 
                     case MotionEvent.ACTION_MOVE:
                         if (!moved && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > MOVE_SLOP_PX) {
                             moved = true;
-                            if (longPress != null) H.removeCallbacks(longPress);
+                            if (longPress != null) Timer.h().removeCallbacks(longPress);
                         }
                         return true;
 
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        if (longPress != null) H.removeCallbacks(longPress);
+                        if (longPress != null) Timer.h().removeCallbacks(longPress);
                         if (fired) {
                             // 手指抬起、触摸流彻底结束后，再让服务去操作抖音
                             H.postDelayed(new Runnable() {
                                 @Override
                                 public void run() {
                                     if (AutoPlayService.INSTANCE != null) {
-                                        AutoPlayService.INSTANCE.trigger();
+                                        AutoPlayService.INSTANCE.toggleAutoPlay();
+                                    } else {
+                                        Debug.log("no svc");
                                     }
                                 }
                             }, 150);

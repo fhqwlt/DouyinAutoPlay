@@ -4,64 +4,87 @@
 
 English | [简体中文](README.md)
 
-Two things Douyin doesn't do for you: **advance to the next video automatically**, and **stop the bottom tab bar from burning into your OLED**.
+Two things Douyin doesn't do for you: **keep the feed moving on its own**, and **stop the bottom tab bar from burning into your OLED**.
 
-No root, no Xposed. Just one accessibility service and one overlay layer.
+No root, no Xposed. One accessibility service and a handful of overlay windows.
 
-Package: `DouyinAutoPlay.apk` (minSdk 26 / targetSdk 34, signed, ~29 KB)
+Package: `DouyinAutoPlay-v1.25.apk` (minSdk 26 / targetSdk 34, signed, ~37 KB)
+
+Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## 1. What it does
 
-### Auto-play (long-press the heart button)
+### Auto-play (long-press the right-side button column)
 
-Douyin does have an "Auto-play" toggle, but it's buried on the **second screen of the long-press menu**, and it is **session-scoped** — every cold start resets it to off. So you have to long-press, swipe down, and tap the switch again each time.
+Douyin does have an "Auto-play" toggle, but it is buried on the **second screen of the long-press menu** and it is **session-scoped** — every cold start resets it to off. So you have to long-press, swipe down and tap the switch before each session.
 
-This app maps that whole sequence onto an invisible hot zone: a **40dp transparent square sitting exactly on the right-side heart (like) button**.
+This app maps that whole sequence onto one invisible hot zone: a **transparent vertical band on the right-side button column** (52dp wide, from 36% to 57.5% of screen height), covering the heart / comment count / bookmark / share column. The band's position is fixed — it never follows the content.
 
 | What you do | What actually happens |
 |---|---|
-| Short tap | Forwarded to Douyin → normal like (heart turns red) |
-| Long-press 0.6 s | One short vibration → **on release** it auto long-presses, swipes the menu down, **toggles** Auto-play (on → off, off → on), closes the menu |
-| Swipe up starting from the hot zone | Normal next-video swipe, gesture is not swallowed |
+| Long-press 0.6 s | Short vibration + toast "Switching auto-play…"; **on release** it auto long-presses the video, swipes the menu down, toggles Auto-play, closes the menu |
+| Short tap anywhere on the band | Forwarded via accessibility node click to whatever button was under your finger (like / bookmark / share work as usual) |
+| Swipe up or down starting from the band | Normal scrolling, the gesture is not swallowed |
 
-**There is no visible icon at all.** While watching, you cannot see it. Only you know to press that spot.
+**Long-press is a real toggle**: off → on, on → off. The entry toast appears immediately and every exit path reports its result (enabled / disabled / this menu has no such item / menu could not be opened), so you never get "it buzzed and nothing happened".
 
-One press after each cold start is enough for the whole session.
+The band is deliberately a strip instead of a small square glued to the heart: the right column shifts up and down by 100–200px between videos, and a square cannot keep up — the long-press would land on the video instead of the button. A strip is positioned once and then never re-laid-out, so a press always hits.
 
 ### Bottom burn-in guard
 
 OLED panels retain ghost images of static content. Douyin's bottom tab bar (Home / Friends / + / Messages / Me) never moves and is the first thing to burn in.
 
-The app lays a pure black overlay over the very bottom of the screen:
+The app lays a black overlay over the very bottom of the screen:
 
-- Height defaults to **6% of screen height** (~192px on a 3200px panel, exactly one tab bar), adjustable from 3% to 25%.
+- Height defaults to **6% of screen height** (~192px on a 3200px panel, exactly one tab bar), adjustable from 3% to 25% for different devices.
 - Opacity defaults to **80%** (the buttons underneath stay faintly visible); at **100% it is genuinely pure black**.
-- **Not touchable** — everything underneath still works, it is just dimmed.
+- **Doesn't swallow touches** — the tab bar still works while masked (see section 3).
 - **Automatically removed in landscape / fullscreen playback**, restored when you rotate back.
+- Only mounted while Douyin is in the foreground.
+
+### The mask toggle is hidden on the comment button
+
+Long-press the **comment button** position (52dp zone) to toggle the bottom mask; a short tap still opens the comments. It doesn't clash with the like-area long-press: the band stops at 57.5% of screen height and the comment zone sits below it.
 
 ---
 
-## 2. Why 100% opacity needs two overlay windows
+## 2. Why 100% opacity needs three overlay windows
 
-Many ROMs (Flyme included) cap a single overlay window at roughly **90% opacity** — even with `0xFF000000`, white text underneath still leaks about 10% of its brightness.
+Many ROMs (Flyme included) cap a single overlay window at roughly 90% opacity, and are even stricter with non-touchable windows (Flyme logs `setting alpha to 0.80`). With `0xFF000000` as the background, white text underneath still leaks 10–20% of its brightness.
 
-The fix is **two independent overlay windows stacked**, turning the leak quadratic: `0.1 × 0.1 ≈ 1%`. Each layer's alpha is square-root compensated (55% per layer for an 80% setting), so dragging to 80% still looks like 80% instead of 96%.
+The fix is **three independent overlay windows stacked**, making the leak cubic: at the default 80% the residual is about `0.8³ ≈ 0.5%`, and at 100% it is effectively black. Each layer uses the opacity you set directly, with no square-root compensation, so 80% looks like 80%.
 
-Measured on a real device (max brightness scanned across the bottom 192px):
-
-| Opacity | Max brightness (0–255) | Looks like |
-|---|---|---|
-| Off | 255 | Original |
-| 80% | 43–47 | Icons faintly readable |
-| 100% | **6** | Pure black |
+Verified per-pixel on a real device by scanning the max brightness across the bottom 192px: at 100% it is indistinguishable from the panel being off.
 
 ---
 
-## 3. Install & grant
+## 3. How the mask stays black yet remains clickable
 
-1. Install `DouyinAutoPlay.apk` and open it.
+This is the trickiest part of the app.
+
+The mask is an overlay window **owned by another app** (this one). Since Android 12, touches that pass through a window you don't own are marked as occluded and dropped before Douyin sees them. What we tried and measured:
+
+- Lowering window alpha from 0.8 to 0.75, then 0.5, then splitting into 4 layers — tab bar still dead
+- Adding `FLAG_SLIPPERY` — still dead
+- Temporarily disabling this app's accessibility service — tab bar **immediately** worked
+
+Conclusion: it is not about alpha, it is the touch-occlusion rule, and it cannot be bypassed.
+
+Final design:
+
+1. **The mask window stays non-touchable** and only paints black.
+2. A **fully transparent but touchable relay window** (`MaskRelay`) is mounted at exactly the same geometry.
+3. It catches the tap and hands it to the corresponding Douyin bottom-bar button through accessibility (the same `bestClickableAt` logic used by the hot zones); swipes are turned into equivalent injected gestures.
+
+The cost is one extra accessibility hop (a few tens of milliseconds) per bottom-bar tap; the gain is a fully black mask with a working tab bar. Verified: tapping "Me" opens the profile page and "Friends" switches tabs while the mask is on.
+
+---
+
+## 4. Install & grant
+
+1. Install the APK and open it.
 2. Tap **"Open accessibility settings"** → enable **"No-Root Douyin Burn-in Guard · Service"**.
 3. Tap **"Grant overlay permission"** → allow display over other apps.
 
@@ -69,8 +92,8 @@ Both rows turning green means you're done. Reboots don't require redoing anythin
 
 ### Why those two permissions
 
-- **Accessibility service** — replays the gesture chain (long-press → swipe down → toggle → close menu) and reads which app is in the foreground. **No screenshots, no message reading, no network uploads.**
-- **Overlay permission** — draws the invisible hot zone and the bottom mask.
+- **Accessibility service** — replays the gesture chain (long-press → open menu → tap switch → close), detects whether Douyin is in the foreground, and taps the bottom-bar buttons under the mask on your behalf. **No screenshots, no message reading, no network uploads.**
+- **Overlay permission** — draws the invisible hot zones, the bottom mask, and the transparent relay layer.
 
 ### If the APK won't install
 
@@ -83,12 +106,12 @@ It is self-signed (RSA 2048, valid until 2056) and not on any store:
 
 ---
 
-## 4. Usage and limits
+## 5. Usage and limits
 
-- **Douyin foreground only.** Switching to WeChat or the launcher removes the hot zone and the mask.
+- **Douyin foreground only.** Switching to WeChat or the launcher removes the hot zones, the mask and the relay layer.
 - **Foreground is re-checked right before triggering** — if Douyin isn't in front, the press is ignored.
-- **Landscape content pages** shift the right-side buttons up by about 9% of the screen height, so the hot zone (placed by portrait ratio) usually misses there — deliberately. A no-op is better than a wrong tap.
-- The hot zone is 40dp wide, so in landscape it can at worst land on the like count, never open the comments panel.
+- **Image sets and livestreams have no "Auto-play" item** in Douyin's menu at all; the app says so explicitly ("this video's menu has no auto-play") instead of tapping something else.
+- **No speed-up during the long-press**: gestures injected while your finger is still down get cancelled by the system, so the hot zone owns the long-press and acts only after release. Douyin's own long-press speed-up is unaffected.
 - Adding the app to your battery whitelist is recommended (Flyme: Settings → Battery → App background management → allow background running).
 
 ### About "advance when the video ends"
@@ -99,36 +122,46 @@ So the app instead **drives Douyin's own auto-play**, which keeps the timing nat
 
 ---
 
-## 5. Verified on device
+## 6. Verified on device
 
 Device: MEIZU 20 Pro (`391QYFDK222MY`), Android 16 (API 36), Flyme 12.6.0.0A, 1440×3200
 Douyin: 41.3.0 (versionCode 410301)
 
 | Test | Result |
 |---|---|
-| Short tap on hot zone | Heart turns red, like registered, exact hit |
-| Long-press 0.9 s | One vibration, toast "Auto-play enabled / disabled", menu closed, video stays put |
-| Swipe up from hot zone | Advances normally, gesture not swallowed |
+| Long-press the like band | Vibration + "Switching auto-play…" → "Auto-play enabled" / "Auto-play disabled", both directions |
+| Long-press the like band (compilation video) | Same, including the case that used to fail |
+| Short tap on the band | Forwarded, like / bookmark / share still work |
+| Long-press the comment zone | "Bottom mask: on / off" |
+| Short tap the comment zone | Comments open as usual |
+| Tap "Me" with mask on | Profile page opens |
+| Tap "Friends" with mask on | Tab switches |
 | Mask 6% / 80% | Tab bar dimmed, icons still faintly visible |
-| Mask 6% / 100% | Entire strip pure black, max pixel brightness 6/255 |
-| Mask height 25% | Covers the "Collection · …" row too |
-| Non-Douyin foreground | Neither hot zone nor mask appears |
+| Mask 6% / 100% | Entire strip pure black |
+| Non-Douyin foreground | Nothing is mounted |
+
+Debugging note: on this Flyme build, `adb shell input swipe x y x y 700` (same-point "long press") **produces no long-press at all**; long presses must be synthesized with `input motionevent DOWN` + `sleep` + `input motionevent UP`. Several earlier "long-press is broken" conclusions were artifacts of that.
 
 ---
 
-## 6. Traps that shaped the code
+## 7. Traps that shaped the code
 
-1. **Never trigger while the finger is still down.** Injecting the gesture right at the 600 ms mark got swallowed by the ongoing touch, and the follow-up menu swipe landed on the video stream → accidental page turn. Firing **150 ms after the finger lifts** fixed it.
-2. **Never swipe blindly.** The menu is verified by its own labels ("Report", "Not interested") before scrolling; if it didn't open, the long-press is retried.
-3. **`uiautomator dump` fails on the video page** (`could not get idle state`) — pause the video first.
-5. **Flyme doesn't report the foreground package via `mCurrentFocus`** (it keeps returning `SplashActivity`); `dumpsys activity activities` / `ResumedActivity` is needed.
-5. **`onAccessibilityEvent` is never dispatched on Flyme**, so foreground detection is polling (a 600 ms string comparison, no screenshots).
-6. **Three hand-drawn Canvas arrow versions all failed** (overlap highlights, wrong geometry, looked like hooks) — which is why the final design is an invisible hot zone.
-7. **`View.setAlpha()` never reaches true black**; alpha must go into the background color, plus two windows to bypass the ROM's 90% ceiling.
+1. **Never trigger while the finger is still down.** Injecting the gesture right at the 600 ms mark got swallowed by the ongoing touch and the follow-up menu swipe landed on the video → accidental page turn. Firing **150 ms after release** fixed it.
+2. **Gestures injected under a held finger are cancelled**, so "long-press and speed-up at the same time" is impossible with accessibility; the hot zone owns the long-press exclusively.
+3. **A hot zone glued to a button drifts.** The right column moves 100–200px between videos while polling updates only every 800 ms, so the press landed on stale geometry. A fixed band solved it.
+4. **Never swipe blindly.** The menu is verified by its own labels ("Report", "Not interested") before scrolling; if it didn't open, the long-press is retried.
+5. **Menu items float** — videos with many items push "Auto-play" to a second screen, so the code scrolls up to 4 times to find it.
+6. **A busy flag needs a watchdog**: one stuck gesture chain used to keep the app "busy" forever and every later long-press only buzzed. Now an 8-second watchdog clears it.
+7. **`uiautomator dump` fails on the video page** (`could not get idle state`) — pause the video first.
+8. **Flyme doesn't report the foreground package via `mCurrentFocus`** (it keeps returning `SplashActivity`); `dumpsys activity activities` / `ResumedActivity` is needed.
+9. **`onAccessibilityEvent` is never dispatched on Flyme**, so foreground detection is polling.
+10. **Toasts from background apps are silently dropped on Android 12+**, hence the self-drawn `Hint` bubble.
+11. **Timing cannot live on the main thread**: it performs a full accessibility tree walk every 800 ms and starves the long-press timer. The timer now runs on its own HandlerThread.
+12. **`View.setAlpha()` never reaches true black**; alpha must go into the background color, plus multiple windows to bypass the ROM ceiling.
 
 ---
 
-## 7. Build it yourself
+## 8. Build it yourself
 
 Fully offline, no Gradle, no Maven:
 
@@ -139,9 +172,14 @@ DouyinAutoPlay\
   keystore.jks         your own signing key (not committed)
   AndroidManifest.xml
   src\com\zbright\douyinplay\
-    AutoPlayService.java   accessibility service: foreground watch, gesture chain, mask scheduling
-    OverlayBall.java       40dp invisible hot zone (tap / swipe / long-press)
-    BottomMask.java        bottom double-layer black mask
+    AutoPlayService.java   accessibility service: foreground polling, gesture chain, mask scheduling
+    LikeZone.java          invisible band on the right column (long-press toggles auto-play)
+    MaskToggle.java        invisible zone on the comment button (long-press toggles the mask)
+    MaskRelay.java         transparent touchable relay under the mask (taps the tab bar for you)
+    BottomMask.java        bottom triple-layer black mask
+    Hint.java              self-drawn toast bubble
+    Timer.java             dedicated thread for long-press timing
+    Debug.java             file logging
     MainActivity.java      settings screen (built in code, no XML layout)
   res\...
 ```
@@ -156,7 +194,7 @@ Always sign updates with the same `keystore.jks`, otherwise Android refuses the 
 
 ---
 
-## 8. Related tools
+## 9. Related tools
 
 - [AutoBrightnessOffset](https://github.com/fhqwlt/AutoBrightnessOffset) — offset the system brightness curve, no root
 - [AppVolume](https://github.com/fhqwlt/AppVolume) — per-app media volume memory, no root

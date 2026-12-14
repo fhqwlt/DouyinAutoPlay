@@ -239,6 +239,8 @@ public class MainActivity extends Activity {
             @Override
             public void onCheckedChanged(CompoundButton b, boolean checked) {
                 sp.edit().putBoolean("on", checked).apply();
+                AutoPlayService svc = AutoPlayService.INSTANCE;
+                if (svc != null) svc.setMaskOn(checked);
                 bar.setEnabled(checked);
                 hBar.setEnabled(checked);
                 alphaText.setAlpha(checked ? 1f : 0.4f);

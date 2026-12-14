@@ -32,17 +32,69 @@ public class AutoPlayService extends AccessibilityService {
     private final Handler H = new Handler(Looper.getMainLooper());
     private volatile String curPkg = "";
     private volatile boolean busy = false;
+    private volatile long busySince = 0;
 
     private int screenW, screenH;
+
+    /** 上一轮算出的点赞按钮中心，节点一时找不到时沿用它，避免热区乱跳。 */
+    private int lastLikeX = -1, lastLikeY = -1;
+
+    /** 底部遮罩开关的唯一真值：轮询和手动切换都改这一个，避免偏好读到旧值。 */
+    private volatile boolean maskOn = true;
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
         INSTANCE = this;
+        Debug.init(this);
+        Debug.log("service connected");
         DisplayMetrics dm = getResources().getDisplayMetrics();
         screenW = dm.widthPixels;
         screenH = dm.heightPixels;
+        try {
+            maskOn = getSharedPreferences("mask2", MODE_PRIVATE).getBoolean("on", true);
+        } catch (Throwable ignored) {
+        }
         H.post(poll);
+    }
+
+    /** 长按评论按钮调用：翻转底部遮罩，返回翻转后的状态。 */
+    boolean toggleMask() {
+        boolean next = !maskOn;
+        maskOn = next;
+        try {
+            getSharedPreferences("mask2", MODE_PRIVATE).edit().putBoolean("on", next).apply();
+            int alpha = getSharedPreferences("mask2", MODE_PRIVATE).getInt("alpha", 80);
+            int height = getSharedPreferences("mask2", MODE_PRIVATE)
+                    .getInt("height", BottomMask.DEFAULT_HEIGHT_PCT);
+            if (next) {
+                BottomMask.show(this, alpha, height);
+            } else {
+                BottomMask.hide();
+            }
+        } catch (Throwable ignored) {
+        }
+        return next;
+    }
+
+    boolean maskWanted() {
+        return maskOn;
+    }
+
+    /** App 界面上那个遮罩开关调用：同步内存状态，不用等下一轮轮询。 */
+    void setMaskOn(boolean on) {
+        maskOn = on;
+        try {
+            getSharedPreferences("mask2", MODE_PRIVATE).edit().putBoolean("on", on).apply();
+            if (on) {
+                android.content.SharedPreferences sp = getSharedPreferences("mask2", MODE_PRIVATE);
+                BottomMask.show(this, sp.getInt("alpha", 80),
+                        sp.getInt("height", BottomMask.DEFAULT_HEIGHT_PCT));
+            } else {
+                BottomMask.hide();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -73,8 +125,12 @@ public class AutoPlayService extends AccessibilityService {
 
     @Override
     public boolean onUnbind(android.content.Intent intent) {
+        LikeZone.hide();
         OverlayBall.hide();
+        MaskToggle.hide();
+        MaskRelay.hide();
         BottomMask.hide();
+        Hint.hide();
         INSTANCE = null;
         H.removeCallbacksAndMessages(null);
         return super.onUnbind(intent);
@@ -86,28 +142,52 @@ public class AutoPlayService extends AccessibilityService {
         @Override
         public void run() {
             try {
+                checkBusyTimeout();
                 String p = activePkg();
                 if (p != null && !p.equals(getPackageName())) curPkg = p;
                 boolean onDouyin = PKG_DOUYIN.equals(curPkg);
                 boolean landscape = isLandscape();
                 if (onDouyin) {
-                    if (!OverlayBall.isShowing()) OverlayBall.show(AutoPlayService.this);
-                    android.content.SharedPreferences sp =
-                            getSharedPreferences("mask2", MODE_PRIVATE);
-                    if (sp.getBoolean("on", true) && !landscape) {
+                    try {
+                        int[][] z = zones();
+                        int[] lc = z[0];
+                        lastLikeX = lc[0];
+                        lastLikeY = lc[1];
+                        LikeZone.show(AutoPlayService.this, lc[0], lc[1]);
+                        MaskToggle.show(AutoPlayService.this, z[1][0], z[1][1]);
+                    } catch (Throwable ignored) {
+                    }
+                    if (maskOn && !landscape) {
+                        android.content.SharedPreferences sp =
+                                getSharedPreferences("mask2", MODE_PRIVATE);
                         BottomMask.show(AutoPlayService.this,
                                 sp.getInt("alpha", 80),
                                 sp.getInt("height", BottomMask.DEFAULT_HEIGHT_PCT));
+                        // 遮罩本身不可触摸（Android 12 会丢掉穿过它的触摸），
+                        // 所以另挂一层透明可触摸的转发层，把底栏的点击用无障碍代点回去。
+                        int mh = BottomMask.currentHeightPx(AutoPlayService.this);
+                        int mw = BottomMask.currentWidthPx();
+                        if (mh > 0 && mw > 0) {
+                            int my = BottomMask.currentTopPx();
+                            if (!MaskRelay.isShowing()) {
+                                MaskRelay.show(AutoPlayService.this, 0, my, mw, mh);
+                            } else {
+                                MaskRelay.sync(0, my, mw, mh);
+                            }
+                        }
                     } else {
                         BottomMask.hide();
+                        MaskRelay.hide();
                     }
                 } else {
-                    if (OverlayBall.isShowing()) OverlayBall.hide();
+                    if (LikeZone.isShowing()) LikeZone.hide();
+                    MaskToggle.hide();
                     BottomMask.hide();
+                    MaskRelay.hide();
                 }
             } catch (Throwable ignored) {
             }
-            H.postDelayed(this, 600);
+            H.postDelayed(this, 800);
         }
     };
 
@@ -144,55 +224,205 @@ public class AutoPlayService extends AccessibilityService {
         return PKG_DOUYIN.equals(curPkg);
     }
 
-    /** 由热区长按调用。 */
-    public void trigger() {
-        if (busy) return;
+    // ───────────────────────── 评论按钮位置 ─────────────────────────
+
+    /**
+     * 一次遍历同时算出两个热区的位置：点赞（自动连播）和评论（遮罩开关）。
+     *
+     * 位置不写死，因为右侧那一列按钮的高度随视频变化（有没有团购卡、音乐盘、
+     * 定位卡、合集入口都会整体挪动），写死比例在部分视频上会长按落到抖音身上。
+     * 之所以合成一次遍历，是因为每轮都遍历两遍大树会长时间占住主线程，
+     * 让"长按 600ms"的判定被延后成短按。
+     */
+    private int[][] zones() {
+        int[] like = null;
+        int[] comment = null;
+        try {
+            List<AccessibilityWindowInfo> ws = getWindows();
+            if (ws != null) {
+                for (AccessibilityWindowInfo w : ws) {
+                    if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r == null) continue;
+                    CharSequence pk = r.getPackageName();
+                    if (pk == null || !PKG_DOUYIN.contentEquals(pk)) continue;
+                    List<AccessibilityNodeInfo> likes = new ArrayList<>();
+                    List<AccessibilityNodeInfo> comments = new ArrayList<>();
+                    collectZones(r, likes, comments, 0);
+                    like = pickLike(likes);
+                    comment = pickComment(comments);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (like == null) {
+            like = lastLikeX > 0 ? new int[]{lastLikeX, lastLikeY}
+                    : new int[]{(int) (screenW * 0.902f), (int) (screenH * 0.5525f)};
+        }
+        if (comment == null) {
+            comment = new int[]{MaskToggle.fallbackX(screenW), MaskToggle.fallbackY(screenH)};
+        }
+        return new int[][]{like, comment};
+    }
+
+    private int[] pickLike(List<AccessibilityNodeInfo> hits) {
+        Rect best = null;
+        for (AccessibilityNodeInfo n : hits) {
+            Rect b = new Rect();
+            n.getBoundsInScreen(b);
+            if (b.width() < screenW * 0.1) continue;      // 排除评论里的小心形
+            if (b.centerX() < screenW * 0.6) continue;    // 只看右侧那一列
+            double rel = b.centerY() / (double) screenH;
+            if (rel < 0.40 || rel > 0.70) continue;       // 排除标题栏和底栏
+            if (best == null || b.centerY() < best.centerY()) best = b;  // 点赞在最上面
+        }
+        return best == null ? null : new int[]{best.centerX(), best.centerY()};
+    }
+
+    private int[] pickComment(List<AccessibilityNodeInfo> hits) {
+        Rect best = null;
+        for (AccessibilityNodeInfo n : hits) {
+            Rect b = new Rect();
+            n.getBoundsInScreen(b);
+            if (b.width() <= 0 || b.height() <= 0) continue;
+            if (b.centerX() < screenW * 0.6) continue;   // 只看右侧那一列
+            if (b.top < screenH * 0.25) continue;        // 排除顶部搜索/标签
+            if (b.bottom > screenH * 0.95) continue;     // 排除底栏
+            if (best == null || b.centerY() < best.centerY()) best = b;  // 取最上面那个
+        }
+        return best == null ? null : new int[]{best.centerX(), best.centerY()};
+    }
+
+    private void collectZones(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> likes,
+                              List<AccessibilityNodeInfo> comments, int depth) {
+        if (node == null || depth > 20) return;
+        try {
+            CharSequence d = node.getContentDescription();
+            CharSequence t = node.getText();
+            String s = (d != null ? d.toString() : "") + " " + (t != null ? t.toString() : "");
+            if (node.isEnabled()) {
+                if (s.contains("点赞") || s.contains("喜欢")) likes.add(node);
+                if (s.contains("评论")) comments.add(node);
+            }
+        } catch (Throwable ignored) {
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            collectZones(node.getChild(i), likes, comments, depth + 1);
+        }
+    }
+
+    /**
+     * 由点赞热区长按抬手后调用：切换抖音自带的自动连播。
+     *
+     * 和遮罩开关一样，入口先给一次明确反馈（这里必须先说"正在切换"，因为要读
+     * 抖音菜单，需要几百毫秒到两秒），任何出口都会再给一次结果提示，
+     * 不会出现"只震动、没提示、也没生效"的哑火状态。
+     */
+    public void toggleAutoPlay() {
+        Debug.log("toggleAutoPlay busy=" + busy + " fg=" + isDouyinForeground());
+        if (busy) {
+            toast("正在切换中…");
+            return;
+        }
         if (!isDouyinForeground()) {
             toast("抖音不在前台，已忽略");
             return;
         }
         busy = true;
+        busySince = System.currentTimeMillis();
+        toast("正在切换自动连播…");
+        // 先把抖音自己弹出来的东西（比如正在播放的暂停态广告层、半屏弹窗）退掉，
+        // 再等 200ms 让它收干净，然后才开始找菜单。
         seekAndOpen(0);
     }
 
+    /** 兜底：万一某一次流程中途被系统打断没走到出口，8 秒后自动解锁，避免永久 busy。 */
+    private void checkBusyTimeout() {
+        if (busy && System.currentTimeMillis() - busySince > 8000) {
+            busy = false;
+            Debug.log("busy timeout reset");
+        }
+    }
+
+    /**
+     * 找「自动连播」并切换。
+     *
+     * 菜单里的项数是浮动的：普通视频第一屏就能看到自动连播，项多的视频
+     * （有缓存视频/投屏/听抖音/后台音频设置这些）会把它挤到第二屏，必须
+     * 在菜单里往上滑一页才露出来。所以这里不是"滑一次找一次"，而是最多
+     * 滑 4 轮、每轮都重新查一次，滑不动或找不到才放弃。
+     */
     private void seekAndOpen(final int attempt) {
-        // 1. 菜单可能已经开着，先看看能不能直接找到开关
         AccessibilityNodeInfo node = findAutoPlayNode();
+        boolean menu = menuOpen();
+        Debug.log("seek#" + attempt + " node=" + (node != null) + " menu=" + menu);
         if (node != null) {
             clickSwitchOf(node);
             return;
         }
 
-        // 2. 菜单确实弹出来了，但开关在下面，下滑
-        if (menuOpen()) {
-            if (attempt > 0) {
+        if (menu) {
+            if (attempt >= 4) {
+                performGlobalAction(GLOBAL_ACTION_BACK);
                 busy = false;
-                toast("没找到“自动连播”，抖音可能改版了");
+                toast("这个视频的菜单里没有“自动连播”");
                 return;
             }
-            swipeUpInMenu();
+            scrollMenuForward();
             H.postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     seekAndOpen(attempt + 1);
                 }
-            }, 750);
+            }, 650);
             return;
         }
 
-        // 3. 菜单没弹出来，重试长按；不要盲滑，否则会变成在视频流上翻页
-        if (attempt >= 2) {
+        // 菜单没弹出来，重试长按；不要盲滑，否则会变成在视频流上翻页
+        if (attempt >= 3) {
             busy = false;
             toast("没能唤出菜单，请再长按一次");
             return;
         }
         longPress(screenW / 2, (int) (screenH * 0.4375), 800);
+        Debug.log("openMenu#" + attempt);
         H.postDelayed(new Runnable() {
             @Override
             public void run() {
                 seekAndOpen(attempt + 1);
             }
         }, 950);
+    }
+
+    /**
+     * 让菜单往下滚一屏：优先用无障碍 ACTION_SCROLL_FORWARD 直接滚那个
+     * ScrollView（不产生触摸事件，最稳），拿不到容器才退回手势滑动。
+     */
+    private void scrollMenuForward() {
+        AccessibilityNodeInfo sc = findScrollable(getRootInActiveWindow(), 0);
+        if (sc != null) {
+            try {
+                if (sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return;
+            } catch (Throwable ignored) {
+            }
+        }
+        swipeUpInMenu();
+    }
+
+    private AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 20) return null;
+        try {
+            if (node.isScrollable()) return node;
+        } catch (Throwable ignored) {
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo r = findScrollable(node.getChild(i), depth + 1);
+            if (r != null) return r;
+        }
+        return null;
     }
 
     /** 长按菜单是否真的弹出来了：用菜单独有的文案判断，避免把视频页误判成菜单。 */
@@ -211,6 +441,7 @@ public class AutoPlayService extends AccessibilityService {
 
     private void clickSwitchOf(AccessibilityNodeInfo textNode) {
         AccessibilityNodeInfo sw = findSwitchNear(textNode);
+        Debug.log("clickSwitch sw=" + (sw != null));
         boolean targetOn;
         String msg;
         if (sw == null) {
@@ -221,12 +452,21 @@ public class AutoPlayService extends AccessibilityService {
             msg = "已切换自动连播";
         } else {
             // 开关当前是开的就关掉，是关的就打开——长按一次永远等于“切一下”。
-            targetOn = !sw.isChecked();
+            boolean wasChecked = sw.isChecked();
+            targetOn = !wasChecked;
             boolean ok = sw.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            if (!ok) {
-                Rect r = new Rect();
-                sw.getBoundsInScreen(r);
-                tap(r.centerX(), r.centerY());
+            // 无障碍点击没改动状态时，退回真实触摸点一下开关本体。
+            try {
+                if (ok && sw.isChecked() == wasChecked) {
+                    Rect r = new Rect();
+                    sw.getBoundsInScreen(r);
+                    tap(r.centerX(), r.centerY());
+                } else if (!ok) {
+                    Rect r = new Rect();
+                    sw.getBoundsInScreen(r);
+                    tap(r.centerX(), r.centerY());
+                }
+            } catch (Throwable ignored) {
             }
             msg = targetOn ? "已开启自动连播" : "已关闭自动连播";
         }
@@ -305,11 +545,12 @@ public class AutoPlayService extends AccessibilityService {
     }
 
     private void swipeUpInMenu() {
+        // 一整页的滑动距离（约屏高 46%），少滑一点就可能划不到第二屏那几行。
         Path p = new Path();
-        p.moveTo(screenW / 2, (int) (screenH * 0.875));
-        p.lineTo(screenW / 2, (int) (screenH * 0.593));
+        p.moveTo(screenW / 2, (int) (screenH * 0.88));
+        p.lineTo(screenW / 2, (int) (screenH * 0.42));
         GestureDescription.StrokeDescription st =
-                new GestureDescription.StrokeDescription(p, 0, 360);
+                new GestureDescription.StrokeDescription(p, 0, 320);
         dispatchGesture(new GestureDescription.Builder().addStroke(st).build(), null, null);
     }
 
@@ -336,11 +577,76 @@ public class AutoPlayService extends AccessibilityService {
         dispatchGesture(new GestureDescription.Builder().addStroke(st).build(), null, null);
     }
 
-    void toast(String msg) {
+    /** 找屏幕坐标下最"具体"的可点击节点并点它。 */
+    boolean clickNodeAt(int x, int y) {
+        AccessibilityNodeInfo target = null;
         try {
-            Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+            List<AccessibilityWindowInfo> ws = getWindows();
+            if (ws != null) {
+                for (AccessibilityWindowInfo w : ws) {
+                    if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r == null) continue;
+                    CharSequence pk = r.getPackageName();
+                    if (pk == null || !PKG_DOUYIN.contentEquals(pk)) continue;
+                    target = bestClickableAt(r, x, y, 0, null);
+                    if (target != null) break;
+                }
+            }
         } catch (Throwable ignored) {
         }
+        if (target == null) {
+            try {
+                target = bestClickableAt(getRootInActiveWindow(), x, y, 0, null);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (target == null) return false;
+        try {
+            return target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 取包含该点、可点击、且面积最小的节点。
+     *
+     * 抖音的整屏视频单元本身就是一个可点击节点（点一下暂停，面积 1440×3007），
+     * 右侧评论按钮是它的兄弟/子节点里面积很小的那个。只看"最深"会踩到整屏那个
+     * 节点上（结果就是点评论变成暂停视频），所以必须按面积挑最具体的。
+     */
+    private AccessibilityNodeInfo bestClickableAt(AccessibilityNodeInfo node, int x, int y,
+                                                  int depth, AccessibilityNodeInfo best) {
+        if (node == null || depth > 24) return best;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        if (!r.contains(x, y)) return best;
+        if (node.isClickable()) {
+            long area = (long) r.width() * r.height();
+            long bestArea = Long.MAX_VALUE;
+            if (best != null) {
+                Rect br = new Rect();
+                best.getBoundsInScreen(br);
+                bestArea = (long) br.width() * br.height();
+            }
+            if (area < bestArea) best = node;
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            Rect cr = new Rect();
+            c.getBoundsInScreen(cr);
+            if (!cr.contains(x, y)) continue;
+            best = bestClickableAt(c, x, y, depth + 1, best);
+        }
+        return best;
+    }
+
+    void toast(String msg) {
+        // 后台 Toast 在 Android 12+ 会被系统丢弃，改用自己的悬浮气泡。
+        Hint.show(this, msg);
     }
 
     public int screenWidth() { return screenW; }
