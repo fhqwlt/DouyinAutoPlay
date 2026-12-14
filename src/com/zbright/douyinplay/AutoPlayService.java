@@ -60,6 +60,27 @@ public class AutoPlayService extends AccessibilityService {
     /** 用户设置：摸到底部遮罩时是否临时让路（默认开）。关掉就回到"全程代点"的老逻辑。 */
     private volatile boolean letThrough = true;
 
+    /** 用户设置：进抖音时自动把「自动连播」打开（默认开）。 */
+    private volatile boolean autoEnable = true;
+
+    /** 用户设置：是否挂「连播」隐形热区（爱心那一列）。关掉这块就完全原生。 */
+    private volatile boolean hotLike = true;
+
+    /** 用户设置：是否挂「遮罩」隐形热区（评论图标那一块）。关掉这块就完全原生。 */
+    private volatile boolean hotMask = true;
+
+    /** 本次进入抖音是否已经跑过自动开启，避免在抖音里反复唤菜单。离开抖音时复位。 */
+    private volatile boolean autoDone = false;
+
+    /** 连续多少轮没看到抖音在前台。≥3 轮（约 2 秒）才算真的离开过，用来给 autoDone 复位。 */
+    private int awayPolls = 0;
+
+    /** 上一次自动开启的时间。两次自动开启至少间隔 45 秒，防止前台判定抖动导致反复唤菜单。 */
+    private volatile long lastAutoRunMs = 0;
+
+    /** 进抖音后延迟多久开始自动开连播：等首帧画面和解码器就位，太早长按会落到启动页上。 */
+    private static final long AUTO_ENABLE_DELAY_MS = 4500;
+
     /**
      * 底部遮罩被碰了一下：立刻撤黑层（手指按下就能看见底栏），
      * 进入让路状态，并把到期时间往后推。转发层这时先留着，否则这一下触摸流会被系统取消。
@@ -93,6 +114,50 @@ public class AutoPlayService extends AccessibilityService {
         maskSuspended = false;
         maskSuspendUntil = 0;
         applyMaskState();
+    }
+
+    /** App 界面上的「进抖音自动开连播」开关。打开后立刻把本次会话标记为未做，回抖音就生效。 */
+    void setAutoEnable(boolean on) {
+        autoEnable = on;
+        autoDone = !on;
+        if (on && PKG_DOUYIN.equals(curPkg)) scheduleAutoEnable();
+    }
+
+    /** App 界面上的「连播热区」开关。关掉立刻撤掉那块透明触摸层。 */
+    void setHotLike(boolean on) {
+        hotLike = on;
+        if (!on) LikeZone.hide();
+    }
+
+    /** App 界面上的「遮罩热区」开关。关掉立刻撤掉那块透明触摸层。 */
+    void setHotMask(boolean on) {
+        hotMask = on;
+        if (!on) MaskToggle.hide();
+    }
+
+    /** 进抖音后延迟一小会儿触发自动开启；期间离开抖音、或用户已手动关掉这个功能就不动。 */
+    private void scheduleAutoEnable() {
+        H.postDelayed(new Runnable() {
+            int tries = 0;
+
+            @Override
+            public void run() {
+                // 注意：这里不能再判 autoDone —— 它在排这一下之前就已经置 true 了，
+                // 再判一次会让自动开启永远不执行。
+                if (!autoEnable) return;
+                if (busy) return;
+                if (!isDouyinForeground()) {
+                    // 冷启动头一两秒前台判定可能还认不出来，隔 800ms 再看，最多四轮
+                    if (tries++ < 4) {
+                        Debug.log("auto enable wait fg, try=" + tries);
+                        H.postDelayed(this, 800);
+                    }
+                    return;
+                }
+                Debug.log("auto enable fire");
+                setAutoPlay(true);
+            }
+        }, AUTO_ENABLE_DELAY_MS);
     }
 
     /** 按"用户设置 + 方向 + 是否让路"决定遮罩该不该在；唯一一处挂/撤遮罩的地方。 */
@@ -135,8 +200,14 @@ public class AutoPlayService extends AccessibilityService {
         screenW = dm.widthPixels;
         screenH = dm.heightPixels;
         try {
-            maskOn = getSharedPreferences("mask2", MODE_PRIVATE).getBoolean("on", true);
-            letThrough = getSharedPreferences("mask2", MODE_PRIVATE).getBoolean("letthrough", true);
+            Prefs.ensureDefaults(this);
+            android.content.SharedPreferences sp = Prefs.get(this);
+            maskOn = sp.getBoolean("on", true);
+            letThrough = sp.getBoolean("letthrough", true);
+            autoEnable = sp.getBoolean("autoen", Prefs.DEF_AUTO_ENABLE);
+            hotLike = sp.getBoolean("hz_like", Prefs.DEF_HOT_LIKE);
+            hotMask = sp.getBoolean("hz_mask", Prefs.DEF_HOT_MASK);
+            autoDone = !autoEnable;
         } catch (Throwable ignored) {
         }
         H.post(poll);
@@ -283,13 +354,39 @@ public class AutoPlayService extends AccessibilityService {
             checkBusyTimeout();
             if (pkg != null && !pkg.equals(getPackageName())) curPkg = pkg;
             boolean onDouyin = PKG_DOUYIN.equals(curPkg);
+            // 「自动开连播」的进场判定用这一帧的实时包名，不用 curPkg：
+            // 退到桌面时无障碍树常常拿不到包名（返回 null），curPkg 就会一直停在抖音上，
+            // 靠它判断"离开过"永远判不出来，结果是每次重新打开抖音都不再自动开。
+            boolean liveDouyin = PKG_DOUYIN.equals(pkg);
+            if (liveDouyin) {
+                if (awayPolls >= 3) autoDone = false;
+                awayPolls = 0;
+            } else if (awayPolls < 999) {
+                awayPolls++;
+            }
+            // 只在真的认出抖音信息流（z 有值）时才动手：进了抖音但停在消息/个人页时不动它
+            if (liveDouyin && !autoDone && autoEnable && z != null
+                    && System.currentTimeMillis() - lastAutoRunMs > 45000) {
+                autoDone = true;
+                lastAutoRunMs = System.currentTimeMillis();
+                Debug.log("auto enable armed, away=" + awayPolls);
+                scheduleAutoEnable();
+            }
             if (onDouyin) {
                 if (z != null) {
                     try {
                         lastLikeX = z[0][0];
                         lastLikeY = z[0][1];
-                        LikeZone.show(this, z[0][0], z[0][1]);
-                        MaskToggle.show(this, z[1][0], z[1][1]);
+                        if (hotLike) {
+                            LikeZone.show(this, z[0][0], z[0][1]);
+                        } else if (LikeZone.isShowing()) {
+                            LikeZone.hide();
+                        }
+                        if (hotMask) {
+                            MaskToggle.show(this, z[1][0], z[1][1]);
+                        } else if (MaskToggle.isShowing()) {
+                            MaskToggle.hide();
+                        }
                     } catch (Throwable ignored) {
                     }
                 }
@@ -309,10 +406,11 @@ public class AutoPlayService extends AccessibilityService {
                 }
             } else {
                 if (LikeZone.isShowing()) LikeZone.hide();
-                MaskToggle.hide();
+                if (MaskToggle.isShowing()) MaskToggle.hide();
                 maskSuspended = false;
                 maskSuspendStart = 0;
                 maskSuspendUntil = 0;
+                autoDone = false;
                 BottomMask.hide();
                 MaskRelay.hide();
             }
@@ -349,8 +447,30 @@ public class AutoPlayService extends AccessibilityService {
     /** 实时判断抖音是否真的在前台。只有为真时才允许执行任何动作。 */
     boolean isDouyinForeground() {
         String p = activePkg();
-        if (p != null) curPkg = p;
-        return PKG_DOUYIN.equals(curPkg);
+        if (p != null && !p.equals(getPackageName())) curPkg = p;
+        if (PKG_DOUYIN.equals(curPkg)) return true;
+        // 前台包名判不出来（系统浮层、我们自己的气泡、桌面都可能返回 null）时，
+        // 退一步看窗口列表里有没有抖音窗口。否则冷启动那几秒经常误判成"不在前台"，
+        // 自动开启就哑火了。能拿到别的包名时不走这条退路——那时用户是真的切走了。
+        if (p == null) return douyinWindowPresent();
+        return false;
+    }
+
+    /** 窗口列表里是否存在抖音的应用窗口。 */
+    private boolean douyinWindowPresent() {
+        try {
+            List<AccessibilityWindowInfo> ws = getWindows();
+            if (ws == null) return false;
+            for (AccessibilityWindowInfo w : ws) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo r = w.getRoot();
+                if (r == null) continue;
+                CharSequence pk = r.getPackageName();
+                if (pk != null && PKG_DOUYIN.contentEquals(pk)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     // ───────────────────────── 评论按钮位置 ─────────────────────────
@@ -450,7 +570,16 @@ public class AutoPlayService extends AccessibilityService {
      * 不会出现"只震动、没提示、也没生效"的哑火状态。
      */
     public void toggleAutoPlay() {
-        Debug.log("toggleAutoPlay busy=" + busy + " fg=" + isDouyinForeground());
+        runAutoPlay(null, "正在切换自动连播…");
+    }
+
+    /** 进抖音时自动开启用：只把开关打开，已经是开的就只收菜单，不重复点。 */
+    void setAutoPlay(boolean on) {
+        runAutoPlay(Boolean.valueOf(on), on ? "正在开启自动连播…" : "正在关闭自动连播…");
+    }
+
+    private void runAutoPlay(Boolean target, String hint) {
+        Debug.log("runAutoPlay target=" + target + " busy=" + busy + " fg=" + isDouyinForeground());
         if (busy) {
             toast("正在切换中…");
             return;
@@ -461,10 +590,10 @@ public class AutoPlayService extends AccessibilityService {
         }
         busy = true;
         busySince = System.currentTimeMillis();
-        toast("正在切换自动连播…");
+        toast(hint);
         // 先把抖音自己弹出来的东西（比如正在播放的暂停态广告层、半屏弹窗）退掉，
         // 再等 200ms 让它收干净，然后才开始找菜单。
-        seekAndOpen(0);
+        seekAndOpen(0, target);
     }
 
     /** 兜底：万一某一次流程中途被系统打断没走到出口，8 秒后自动解锁，避免永久 busy。 */
@@ -483,12 +612,12 @@ public class AutoPlayService extends AccessibilityService {
      * 在菜单里往上滑一页才露出来。所以这里不是"滑一次找一次"，而是最多
      * 滑 4 轮、每轮都重新查一次，滑不动或找不到才放弃。
      */
-    private void seekAndOpen(final int attempt) {
+    private void seekAndOpen(final int attempt, final Boolean target) {
         AccessibilityNodeInfo node = findAutoPlayNode();
         boolean menu = menuOpen();
         Debug.log("seek#" + attempt + " node=" + (node != null) + " menu=" + menu);
         if (node != null) {
-            clickSwitchOf(node);
+            clickSwitchOf(node, target);
             return;
         }
 
@@ -503,7 +632,7 @@ public class AutoPlayService extends AccessibilityService {
             H.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    seekAndOpen(attempt + 1);
+                    seekAndOpen(attempt + 1, target);
                 }
             }, 650);
             return;
@@ -520,9 +649,9 @@ public class AutoPlayService extends AccessibilityService {
         H.postDelayed(new Runnable() {
             @Override
             public void run() {
-                seekAndOpen(attempt + 1);
+                seekAndOpen(attempt + 1, target);
             }
-        }, 950);
+        }, 1200);
     }
 
     /**
@@ -568,36 +697,51 @@ public class AutoPlayService extends AccessibilityService {
         }
     }
 
-    private void clickSwitchOf(AccessibilityNodeInfo textNode) {
+    /**
+     * 点「自动连播」那一行的开关。
+     *
+     * target 为 null 表示"切一下"（长按入口）；为 true / false 表示"置成指定状态"
+     * （进抖音自动开启用）——已经是目标状态就不去点它，只把菜单收掉。
+     */
+    private void clickSwitchOf(AccessibilityNodeInfo textNode, Boolean target) {
         AccessibilityNodeInfo sw = findSwitchNear(textNode);
-        Debug.log("clickSwitch sw=" + (sw != null));
+        Debug.log("clickSwitch sw=" + (sw != null) + " target=" + target);
         boolean targetOn;
         String msg;
         if (sw == null) {
-            // 兜底：点文本行右侧那片空白。拿不到开关状态，只能按“切一下”处理。
+            // 兜底：点文本行右侧那片空白。拿不到开关状态，只能按"切一下"处理。
             Rect r = new Rect();
             textNode.getBoundsInScreen(r);
-            tap(r.right + (screenW - r.right) / 2, r.centerY());
-            msg = "已切换自动连播";
-        } else {
-            // 开关当前是开的就关掉，是关的就打开——长按一次永远等于“切一下”。
-            boolean wasChecked = sw.isChecked();
-            targetOn = !wasChecked;
-            boolean ok = sw.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            // 无障碍点击没改动状态时，退回真实触摸点一下开关本体。
-            try {
-                if (ok && sw.isChecked() == wasChecked) {
-                    Rect r = new Rect();
-                    sw.getBoundsInScreen(r);
-                    tap(r.centerX(), r.centerY());
-                } else if (!ok) {
-                    Rect r = new Rect();
-                    sw.getBoundsInScreen(r);
-                    tap(r.centerX(), r.centerY());
-                }
-            } catch (Throwable ignored) {
+            if (target == null || target) {
+                tap(r.right + (screenW - r.right) / 2, r.centerY());
             }
+            targetOn = target == null ? true : target;
             msg = targetOn ? "已开启自动连播" : "已关闭自动连播";
+        } else {
+            // 开关当前是开的就关掉、是关的就打开——长按一次永远等于"切一下"；
+            // 自动开启时则先看状态，已经开着就不动。
+            boolean wasChecked = sw.isChecked();
+            targetOn = target == null ? !wasChecked : target;
+            Debug.log("switch wasChecked=" + wasChecked + " -> " + targetOn);
+            if (target != null && wasChecked == target) {
+                msg = target ? "自动连播已开启" : "自动连播已关闭";
+            } else {
+                boolean ok = sw.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                // 无障碍点击没改动状态时，退回真实触摸点一下开关本体。
+                try {
+                    if (ok && sw.isChecked() == wasChecked) {
+                        Rect r = new Rect();
+                        sw.getBoundsInScreen(r);
+                        tap(r.centerX(), r.centerY());
+                    } else if (!ok) {
+                        Rect r = new Rect();
+                        sw.getBoundsInScreen(r);
+                        tap(r.centerX(), r.centerY());
+                    }
+                } catch (Throwable ignored) {
+                }
+                msg = targetOn ? "已开启自动连播" : "已关闭自动连播";
+            }
         }
         final String done = msg;
         H.postDelayed(new Runnable() {

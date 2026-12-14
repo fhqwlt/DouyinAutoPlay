@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Prefs.ensureDefaults(this);
         buildUi();
     }
 
@@ -56,7 +57,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("长按右侧爱心，开 / 关「自动连播」（长按时抖音照常倍速）");
+        sub.setText("进抖音可自动开「自动连播」（默认关）；长按右侧爱心也能手动切换");
         sub.setTextSize(14f);
         sub.setTextColor(0xFF6B6F76);
         sub.setPadding(0, dp(4), 0, dp(24));
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        buildHotzoneSection(root);
         buildMaskSection(root);
 
         TextView tip = new TextView(this);
@@ -97,9 +99,10 @@ public class MainActivity extends Activity {
                 "怎么用\n\n"
               + "1. 上面的无障碍服务和悬浮窗权限都变成绿色。\n"
               + "2. 打开抖音，看屏幕右侧竖排按钮的最上面那颗爱心——这就是操作位置。\n"
-              + "3. 长按爱心 0.6 秒，手机会轻轻震一下，接着画面上的菜单会闪一下：它在替你长按画面、把菜单滑下去、点开开关、再关掉菜单。\n"
+              + "3. 「进抖音自动开启连播」默认是关的；打开后进抖音约 4.5 秒会自动帮你开连播（菜单闪一下，视频停约 1 秒）。"
+              + "想手动切：长按爱心 0.6 秒，手机会轻轻震一下，接着画面上的菜单会闪一下：它在替你长按画面、把菜单滑下去、点开开关、再关掉菜单。\n"
               + "4. 短按爱心照常点赞；从爱心位置往上滑也照常翻视频——这两个动作都已经原样转交给抖音，不会吞掉。\n"
-              + "5. 想临时关掉 / 打开底部那块黑遮罩：长按评论图标的位置 0.6 秒，松手后顶部会提示「底部遮罩：已关闭 / 已开启」，抖音自己的评论区不会被打扰（短按评论图标照常开评论）。\n"
+              + "5. 想临时关掉 / 打开底部那块黑遮罩：先把「遮罩热区」打开（默认关），再长按评论图标的位置 0.6 秒，松手后顶部会提示「底部遮罩：已关闭 / 已开启」，抖音自己的评论区不会被打扰（短按评论图标照常开评论）。\n"
               + "6. 遮罩开着时点最底下一排按钮：手指一碰上去，遮罩会先撤掉（见上面的「触摸让路」），接下来 3 秒里点按滑动都是原生手感；3 秒没再碰，遮罩自己回来。\n\n"
               + "为什么看不见按钮\n\n"
               + "这里没有图标，是一个完全透明的热区，正好压在那颗爱心上。"
@@ -125,6 +128,118 @@ public class MainActivity extends Activity {
         root.addView(tip);
 
         setContentView(sv);
+    }
+
+    private void buildHotzoneSection(LinearLayout root) {
+        final SharedPreferences sp = getSharedPreferences("mask2", MODE_PRIVATE);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0xFFE8EAED);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        dlp.topMargin = dp(24);
+        root.addView(divider, dlp);
+
+        TextView title = new TextView(this);
+        title.setText("自动化");
+        title.setTextSize(18f);
+        title.setTextColor(0xFF15171C);
+        title.setPadding(0, dp(16), 0, dp(4));
+        root.addView(title);
+
+        TextView desc = new TextView(this);
+        desc.setText("进抖音就自动替你把「自动连播」打开，不用每次自己长按。"
+                + "冷启动后抖音会把它复位成关闭，这一步就是每次进来补上。默认关闭，需要再打开。");
+        desc.setTextSize(13f);
+        desc.setTextColor(0xFF6B6F76);
+        desc.setLineSpacing(dp(3), 1f);
+        root.addView(desc);
+
+        Switch autoSw = addSwitchRow(root, "进抖音自动开启连播", sp.getBoolean("autoen", Prefs.DEF_AUTO_ENABLE),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        sp.edit().putBoolean("autoen", checked).apply();
+                        AutoPlayService svc = AutoPlayService.INSTANCE;
+                        if (svc != null) svc.setAutoEnable(checked);
+                    }
+                });
+
+        addNote(root, "默认关闭。开着：进入抖音约 4.5 秒后会自动长按一次画面唤菜单、把开关打开再收起，"
+                + "视频会停约 1 秒，顶部会提示「已开启自动连播」。已经是开着的时候只收菜单，不会把它关掉。\n"
+                + "关掉：回到手动长按爱心的用法。");
+
+        TextView hzTitle = new TextView(this);
+        hzTitle.setText("隐形热区");
+        hzTitle.setTextSize(16f);
+        hzTitle.setTextColor(0xFF15171C);
+        hzTitle.setPadding(0, dp(20), 0, dp(4));
+        root.addView(hzTitle);
+
+        TextView hzDesc = new TextView(this);
+        hzDesc.setText("热区是压在那两个抖音按钮上的透明触摸层，用来接管「长按 0.6 秒」。"
+                + "关掉后那块区域完全交还给抖音：短按、上滑、长按全是原生动作，"
+                + "屏幕上不会再有任何看不见的东西接你的触摸；代价是这里也不能再做长按切换。");
+        hzDesc.setTextSize(13f);
+        hzDesc.setTextColor(0xFF6B6F76);
+        hzDesc.setLineSpacing(dp(3), 1f);
+        root.addView(hzDesc);
+
+        addSwitchRow(root, "连播热区（长按爱心切换连播）", sp.getBoolean("hz_like", Prefs.DEF_HOT_LIKE),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        sp.edit().putBoolean("hz_like", checked).apply();
+                        AutoPlayService svc = AutoPlayService.INSTANCE;
+                        if (svc != null) svc.setHotLike(checked);
+                    }
+                });
+        addNote(root, "默认开。关掉它之后长按爱心不会再切换连播；如果上面「进抖音自动开启连播」开着，"
+                + "连播照样会自动打开，只是没法手动切回去。");
+
+        addSwitchRow(root, "遮罩热区（长按评论图标切换遮罩）", sp.getBoolean("hz_mask", Prefs.DEF_HOT_MASK),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        sp.edit().putBoolean("hz_mask", checked).apply();
+                        AutoPlayService svc = AutoPlayService.INSTANCE;
+                        if (svc != null) svc.setHotMask(checked);
+                    }
+                });
+        addNote(root, "默认关。关着的时候长按评论区位置不会有任何动作，评论区完全原生；"
+                + "遮罩本身仍由下面的开关控制，想用长按切遮罩就把这个打开。");
+    }
+
+    private Switch addSwitchRow(LinearLayout parent, String label, boolean checked,
+                                CompoundButton.OnCheckedChangeListener l) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(16), 0, 0);
+
+        TextView n = new TextView(this);
+        n.setText(label);
+        n.setTextSize(16f);
+        n.setTextColor(0xFF15171C);
+        row.addView(n, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch s = new Switch(this);
+        s.setChecked(checked);
+        row.addView(s);
+        parent.addView(row);
+        s.setOnCheckedChangeListener(l);
+        return s;
+    }
+
+    private void addNote(LinearLayout parent, String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(12f);
+        t.setTextColor(0xFF80848A);
+        t.setLineSpacing(dp(2), 1f);
+        t.setPadding(0, dp(6), 0, 0);
+        parent.addView(t);
     }
 
     private void buildMaskSection(LinearLayout root) {

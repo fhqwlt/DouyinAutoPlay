@@ -8,7 +8,7 @@ Two things Douyin doesn't do for you: **keep the feed moving on its own**, and *
 
 No root, no Xposed. One accessibility service and a handful of overlay windows.
 
-Package: `DouyinAutoPlay-v1.37.apk` (minSdk 26 / targetSdk 34, signed, ~41 KB)
+Package: `DouyinAutoPlay-v1.39.apk` (minSdk 26 / targetSdk 34, signed, ~41 KB)
 
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
