@@ -1,13 +1,12 @@
-# 免ROOT抖音防烧屏 —— 离线构建脚本
-# 依赖：JDK 17、Android build-tools 34、Android platform 34（解压到本目录 .toolchain）
-# 首次先跑 fetch-toolchain.ps1
+# 抖音连播 —— 离线构建脚本
+# 复用 AutoBrightnessOffset 下已下载的 .toolchain（JDK 17 + build-tools 34 + platform 34）
 # 用法：pwsh -File build.ps1 [-Clean]
 
 param([switch]$Clean)
 
 $ErrorActionPreference = 'Stop'
 $ROOT = Split-Path -Parent $MyInvocation.MyCommand.Path
-$TC   = Join-Path $ROOT '.toolchain'
+$TC   = Join-Path (Split-Path -Parent $ROOT) 'AppVolume\.toolchain'
 
 $JAVA_HOME = Join-Path $TC 'jdk-17.0.21.1+2'
 $BT   = Join-Path $TC 'android-14'
@@ -50,8 +49,8 @@ Write-Host '[2/6] aapt2 link'
     --java (Join-Path $OUT 'gen') `
     --min-sdk-version 26 `
     --target-sdk-version 34 `
-    --version-code 25 `
-    --version-name '1.25' `
+    --version-code 37 `
+    --version-name '1.37' `
     (Join-Path $OUT 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link 失败' }
 
@@ -95,3 +94,38 @@ if ($LASTEXITCODE -ne 0) { throw 'apksigner 失败' }
 & $APKSIGNER verify --print-certs $APK
 Write-Host ''
 Write-Host ("APK: {0}  ({1:N1} KB)" -f $APK, ((Get-Item $APK).Length / 1KB))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

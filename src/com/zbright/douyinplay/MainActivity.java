@@ -98,7 +98,9 @@ public class MainActivity extends Activity {
               + "1. 上面的无障碍服务和悬浮窗权限都变成绿色。\n"
               + "2. 打开抖音，看屏幕右侧竖排按钮的最上面那颗爱心——这就是操作位置。\n"
               + "3. 长按爱心 0.6 秒，手机会轻轻震一下，接着画面上的菜单会闪一下：它在替你长按画面、把菜单滑下去、点开开关、再关掉菜单。\n"
-              + "4. 短按爱心照常点赞；从爱心位置往上滑也照常翻视频——这两个动作都已经原样转交给抖音，不会吞掉。\n\n"
+              + "4. 短按爱心照常点赞；从爱心位置往上滑也照常翻视频——这两个动作都已经原样转交给抖音，不会吞掉。\n"
+              + "5. 想临时关掉 / 打开底部那块黑遮罩：长按评论图标的位置 0.6 秒，松手后顶部会提示「底部遮罩：已关闭 / 已开启」，抖音自己的评论区不会被打扰（短按评论图标照常开评论）。\n"
+              + "6. 遮罩开着时点最底下一排按钮：手指一碰上去，遮罩会先撤掉（见上面的「触摸让路」），接下来 3 秒里点按滑动都是原生手感；3 秒没再碰，遮罩自己回来。\n\n"
               + "为什么看不见按钮\n\n"
               + "这里没有图标，是一个完全透明的热区，正好压在那颗爱心上。"
               + "你只需要记住位置在右侧第一颗爱心，屏幕上不会多出任何东西。\n\n"
@@ -144,7 +146,7 @@ public class MainActivity extends Activity {
 
         TextView desc = new TextView(this);
         desc.setText("用纯黑盖住抖音底部那条 tab 栏。OLED 长期显示同一块画面会烧出残影，"
-                + "纯黑像素不发光，能把这块的老化压下来。遮罩不吃触摸，底下按钮照常能点。");
+                + "纯黑像素不发光，能把这块的老化压下来。遮罩本身不吃触摸，底下的按钮照常能点。");
         desc.setTextSize(13f);
         desc.setTextColor(0xFF6B6F76);
         desc.setLineSpacing(dp(3), 1f);
@@ -234,6 +236,42 @@ public class MainActivity extends Activity {
         note.setTextColor(0xFF80848A);
         note.setLineSpacing(dp(2), 1f);
         root.addView(note);
+
+        // 触摸让路
+        LinearLayout ltRow = new LinearLayout(this);
+        ltRow.setOrientation(LinearLayout.HORIZONTAL);
+        ltRow.setGravity(Gravity.CENTER_VERTICAL);
+        ltRow.setPadding(0, dp(18), 0, 0);
+
+        TextView ltLabel = new TextView(this);
+        ltLabel.setText("触摸让路");
+        ltLabel.setTextSize(16f);
+        ltLabel.setTextColor(0xFF15171C);
+        ltRow.addView(ltLabel, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Switch ltSw = new Switch(this);
+        ltSw.setChecked(sp.getBoolean("letthrough", true));
+        ltRow.addView(ltSw);
+        root.addView(ltRow);
+
+        TextView ltNote = new TextView(this);
+        ltNote.setText("开着：手一碰到最底下那块遮罩，遮罩立刻撤掉，接下来 3 秒里点按、滑动全是原生直达抖音，没有代理延迟；"
+                + "3 秒没再碰，遮罩按上面的开关状态自己回来（你关着遮罩就不会回来）。\n"
+                + "关掉：遮罩一直盖着，每次点击都由无障碍代你点过去，偶尔会有半拍延迟。");
+        ltNote.setTextSize(12f);
+        ltNote.setTextColor(0xFF80848A);
+        ltNote.setLineSpacing(dp(2), 1f);
+        root.addView(ltNote);
+
+        ltSw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean checked) {
+                sp.edit().putBoolean("letthrough", checked).apply();
+                AutoPlayService svc = AutoPlayService.INSTANCE;
+                if (svc != null) svc.setLetThrough(checked);
+            }
+        });
 
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override

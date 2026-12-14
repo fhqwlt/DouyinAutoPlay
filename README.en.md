@@ -8,7 +8,7 @@ Two things Douyin doesn't do for you: **keep the feed moving on its own**, and *
 
 No root, no Xposed. One accessibility service and a handful of overlay windows.
 
-Package: `DouyinAutoPlay-v1.25.apk` (minSdk 26 / targetSdk 34, signed, ~37 KB)
+Package: `DouyinAutoPlay-v1.37.apk` (minSdk 26 / targetSdk 34, signed, ~41 KB)
 
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -76,7 +76,9 @@ Final design:
 
 1. **The mask window stays non-touchable** and only paints black.
 2. A **fully transparent but touchable relay window** (`MaskRelay`) is mounted at exactly the same geometry.
-3. It catches the tap and hands it to the corresponding Douyin bottom-bar button through accessibility (the same `bestClickableAt` logic used by the hot zones); swipes are turned into equivalent injected gestures.
+3. It catches the tap and injects a gesture at the **exact original coordinates** (an accessibility node click would hit the centre of the whole tab-bar container — that is the "+" button, which is why "Me" used to open the camera). Swipes are turned into equivalent injected gestures.
+
+Touch pass-through (let-through): the moment a finger lands on the mask band, the three black layers drop their **window alpha to 0** (colour alone is not enough — the occlusion rule reads window alpha) and the relay flips to `FLAG_NOT_TOUCHABLE`, so for the next 3 seconds every tap and swipe goes straight to Douyin with zero proxy latency. Let-through never changes window geometry; only flags change, because a geometry change leaves the touch hit-testing stale for a frame or two and the first tap after restore gets lost.
 
 The cost is one extra accessibility hop (a few tens of milliseconds) per bottom-bar tap; the gain is a fully black mask with a working tab bar. Verified: tapping "Me" opens the profile page and "Friends" switches tabs while the mask is on.
 
@@ -208,3 +210,4 @@ If it saves you some annoyance, you can buy me a coffee — any amount, scan the
 <p align="center">
   <img src="assets/reward/wechat.png" width="240" alt="WeChat reward QR">
 </p>
+

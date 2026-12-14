@@ -42,6 +42,89 @@ public class AutoPlayService extends AccessibilityService {
     /** 底部遮罩开关的唯一真值：轮询和手动切换都改这一个，避免偏好读到旧值。 */
     private volatile boolean maskOn = true;
 
+    /** 摸到底部遮罩后"让路"的时长：这段时间里遮罩不挂，触摸原生直达抖音。 */
+    private static final long MASK_LET_THROUGH_MS = 3000;
+
+    /** 是否处于"让路"状态（用户刚碰过底部，遮罩临时撤掉）。 */
+    private volatile boolean maskSuspended = false;
+
+    /** 让路到期的时间点（uptimeMillis）。到期由轮询/看门狗恢复，不依赖 postDelayed——主线程一忙，延迟回调就会漏。 */
+    private volatile long maskSuspendUntil = 0;
+
+    /** 本轮让路是从什么时候开始的：系统给的 CANCEL 可能反复把到期时间往后推，这里用总时长兜住。 */
+    private volatile long maskSuspendStart = 0;
+
+    /** 单次让路最长 5 秒，防止 CANCEL 刷时间导致转发层一直待在屏幕外。 */
+    private static final long MASK_SUSPEND_MAX_MS = 5000;
+
+    /** 用户设置：摸到底部遮罩时是否临时让路（默认开）。关掉就回到"全程代点"的老逻辑。 */
+    private volatile boolean letThrough = true;
+
+    /**
+     * 底部遮罩被碰了一下：立刻撤黑层（手指按下就能看见底栏），
+     * 进入让路状态，并把到期时间往后推。转发层这时先留着，否则这一下触摸流会被系统取消。
+     */
+    void onMaskTouch() {
+        if (!letThrough) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!maskSuspended || maskSuspendStart == 0) maskSuspendStart = now;
+        maskSuspended = true;
+        maskSuspendUntil = Math.min(now + MASK_LET_THROUGH_MS, maskSuspendStart + MASK_SUSPEND_MAX_MS);
+        BottomMask.suspend();
+    }
+
+    /**
+     * 这一下触摸结束了（取消或抬手、并且已经代点/代滑出去）：
+     * 把转发层挪出屏幕 —— 接下来 3 秒没有任何东西盖在底栏上，触摸原生直达抖音。
+     * 到期由轮询恢复（看 maskSuspendUntil），用户设置里是关着遮罩就不恢复。
+     */
+    void onMaskTouchRelease() {
+        if (!letThrough) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        MaskRelay.park();
+        if (!maskSuspended || maskSuspendStart == 0) maskSuspendStart = now;
+        maskSuspended = true;
+        maskSuspendUntil = Math.min(now + MASK_LET_THROUGH_MS, maskSuspendStart + MASK_SUSPEND_MAX_MS);
+    }
+
+    /** App 界面上的「触摸让路」开关调用。关掉时立刻把遮罩恢复，别停在让路中间。 */
+    void setLetThrough(boolean on) {
+        letThrough = on;
+        maskSuspended = false;
+        maskSuspendUntil = 0;
+        applyMaskState();
+    }
+
+    /** 按"用户设置 + 方向 + 是否让路"决定遮罩该不该在；唯一一处挂/撤遮罩的地方。 */
+    private void applyMaskState() {
+        boolean want = maskOn && !isLandscape() && !maskSuspended;
+        if (!want) {
+            BottomMask.hide();
+            MaskRelay.hide();
+            return;
+        }
+        try {
+            android.content.SharedPreferences sp = getSharedPreferences("mask2", MODE_PRIVATE);
+            int hp = sp.getInt("height", BottomMask.DEFAULT_HEIGHT_PCT);
+            // 顺序很重要：先把几何算好、转发层摆回屏幕，再让遮罩可见。
+            // 反过来的话会有一瞬间"遮罩已挡住、转发层还在屏幕外"，那一下的点击会被系统丢弃。
+            BottomMask.prepare(this, hp);
+            int mh = BottomMask.currentHeightPx(this);
+            int mw = BottomMask.currentWidthPx();
+            if (mh > 0 && mw > 0) {
+                int my = BottomMask.currentTopPx();
+                if (!MaskRelay.isShowing()) {
+                    MaskRelay.show(this, 0, my, mw, mh);
+                } else {
+                    MaskRelay.sync(0, my, mw, mh);
+                    MaskRelay.unpark();
+                }
+            }
+            BottomMask.show(this, sp.getInt("alpha", 80), hp);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -53,9 +136,12 @@ public class AutoPlayService extends AccessibilityService {
         screenH = dm.heightPixels;
         try {
             maskOn = getSharedPreferences("mask2", MODE_PRIVATE).getBoolean("on", true);
+            letThrough = getSharedPreferences("mask2", MODE_PRIVATE).getBoolean("letthrough", true);
         } catch (Throwable ignored) {
         }
         H.post(poll);
+        // 让路看门狗跑在计时线程上：主线程再忙也能按时把遮罩挪回来
+        Timer.h().postDelayed(suspendWatchdog, 500);
     }
 
     /** 长按评论按钮调用：翻转底部遮罩，返回翻转后的状态。 */
@@ -64,14 +150,10 @@ public class AutoPlayService extends AccessibilityService {
         maskOn = next;
         try {
             getSharedPreferences("mask2", MODE_PRIVATE).edit().putBoolean("on", next).apply();
-            int alpha = getSharedPreferences("mask2", MODE_PRIVATE).getInt("alpha", 80);
-            int height = getSharedPreferences("mask2", MODE_PRIVATE)
-                    .getInt("height", BottomMask.DEFAULT_HEIGHT_PCT);
-            if (next) {
-                BottomMask.show(this, alpha, height);
-            } else {
-                BottomMask.hide();
-            }
+            // 用户显式切换，直接按新状态生效（让路状态一并清掉）
+            maskSuspended = false;
+            maskSuspendUntil = 0;
+            applyMaskState();
         } catch (Throwable ignored) {
         }
         return next;
@@ -86,13 +168,9 @@ public class AutoPlayService extends AccessibilityService {
         maskOn = on;
         try {
             getSharedPreferences("mask2", MODE_PRIVATE).edit().putBoolean("on", on).apply();
-            if (on) {
-                android.content.SharedPreferences sp = getSharedPreferences("mask2", MODE_PRIVATE);
-                BottomMask.show(this, sp.getInt("alpha", 80),
-                        sp.getInt("height", BottomMask.DEFAULT_HEIGHT_PCT));
-            } else {
-                BottomMask.hide();
-            }
+            maskSuspended = false;
+            maskSuspendUntil = 0;
+            applyMaskState();
         } catch (Throwable ignored) {
         }
     }
@@ -141,55 +219,106 @@ public class AutoPlayService extends AccessibilityService {
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
-            try {
-                checkBusyTimeout();
-                String p = activePkg();
-                if (p != null && !p.equals(getPackageName())) curPkg = p;
-                boolean onDouyin = PKG_DOUYIN.equals(curPkg);
-                boolean landscape = isLandscape();
-                if (onDouyin) {
+            // 先把下一轮排上：这一轮就算抛异常，轮询也不会断。
+            H.postDelayed(poll, 700);
+            // 无障碍树的两次遍历(前台包名 + 按钮坐标)放到独立线程：主线程被抖音的重绘占住时，
+            // 这些调用会把触摸回调、postDelayed 全部往后拖，表现就是"隔一会儿就不灵了"。
+            Timer.h().post(new Runnable() {
+                @Override
+                public void run() {
+                    String p = null;
+                    int[][] z = null;
                     try {
-                        int[][] z = zones();
-                        int[] lc = z[0];
-                        lastLikeX = lc[0];
-                        lastLikeY = lc[1];
-                        LikeZone.show(AutoPlayService.this, lc[0], lc[1]);
-                        MaskToggle.show(AutoPlayService.this, z[1][0], z[1][1]);
+                        p = activePkg();
                     } catch (Throwable ignored) {
                     }
-                    if (maskOn && !landscape) {
-                        android.content.SharedPreferences sp =
-                                getSharedPreferences("mask2", MODE_PRIVATE);
-                        BottomMask.show(AutoPlayService.this,
-                                sp.getInt("alpha", 80),
-                                sp.getInt("height", BottomMask.DEFAULT_HEIGHT_PCT));
-                        // 遮罩本身不可触摸（Android 12 会丢掉穿过它的触摸），
-                        // 所以另挂一层透明可触摸的转发层，把底栏的点击用无障碍代点回去。
-                        int mh = BottomMask.currentHeightPx(AutoPlayService.this);
-                        int mw = BottomMask.currentWidthPx();
-                        if (mh > 0 && mw > 0) {
-                            int my = BottomMask.currentTopPx();
-                            if (!MaskRelay.isShowing()) {
-                                MaskRelay.show(AutoPlayService.this, 0, my, mw, mh);
-                            } else {
-                                MaskRelay.sync(0, my, mw, mh);
+                    try {
+                        String prog = (p != null && !p.equals(getPackageName())) ? p : curPkg;
+                        if (PKG_DOUYIN.equals(prog)) z = zones();
+                    } catch (Throwable ignored) {
+                    }
+                    final String pkg = p;
+                    final int[][] zz = z;
+                    H.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            applyFrame(pkg, zz);
+                        }
+                    });
+                }
+            });
+        }
+    };
+
+    /**
+     * 让路的独立看门狗：跑在计时线程上，主线程再忙也能按时把遮罩恢复回去。
+     * 这是"用几下就不灵"的最后一道保险——只要超时，一定从屏幕外挪回来。
+     */
+    private final Runnable suspendWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (INSTANCE != AutoPlayService.this) return;   // 服务已解绑，停止自我延续
+            try {
+                if (maskSuspended && android.os.SystemClock.uptimeMillis() >= maskSuspendUntil) {
+                    H.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (maskSuspended && android.os.SystemClock.uptimeMillis() >= maskSuspendUntil) {
+                                maskSuspended = false;
+                                maskSuspendStart = 0;
+                                if (PKG_DOUYIN.equals(curPkg)) applyMaskState();
                             }
                         }
-                    } else {
-                        BottomMask.hide();
-                        MaskRelay.hide();
-                    }
-                } else {
-                    if (LikeZone.isShowing()) LikeZone.hide();
-                    MaskToggle.hide();
-                    BottomMask.hide();
-                    MaskRelay.hide();
+                    });
                 }
             } catch (Throwable ignored) {
             }
-            H.postDelayed(this, 800);
+            Timer.h().postDelayed(this, 500);
         }
     };
+
+    /** 主线程上只做窗口操作，快进快出。 */
+    private void applyFrame(String pkg, int[][] z) {
+        try {
+            checkBusyTimeout();
+            if (pkg != null && !pkg.equals(getPackageName())) curPkg = pkg;
+            boolean onDouyin = PKG_DOUYIN.equals(curPkg);
+            if (onDouyin) {
+                if (z != null) {
+                    try {
+                        lastLikeX = z[0][0];
+                        lastLikeY = z[0][1];
+                        LikeZone.show(this, z[0][0], z[0][1]);
+                        MaskToggle.show(this, z[1][0], z[1][1]);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                // 让路到期：靠这里放开，而不是靠 postDelayed（主线程一忙就会漏掉）
+                if (maskSuspended && android.os.SystemClock.uptimeMillis() >= maskSuspendUntil) {
+                    maskSuspended = false;
+                    maskSuspendStart = 0;
+                    maskSuspendUntil = 0;
+                }
+                if (maskSuspended) {
+                    // 让路期间不摘窗口，只把三层黑色设成全透明：
+                    // 不动的窗口最不容易出"重挂失败"这种僵死状态。
+                    BottomMask.suspend();
+                    MaskRelay.park();
+                } else {
+                    applyMaskState();
+                }
+            } else {
+                if (LikeZone.isShowing()) LikeZone.hide();
+                MaskToggle.hide();
+                maskSuspended = false;
+                maskSuspendStart = 0;
+                maskSuspendUntil = 0;
+                BottomMask.hide();
+                MaskRelay.hide();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     /** 拿当前真正在用的前台包名，两条路互为备份。 */
     private String activePkg() {
@@ -567,6 +696,19 @@ public class AutoPlayService extends AccessibilityService {
         dispatchGesture(new GestureDescription.Builder().addStroke(st).build(), null, null);
     }
 
+    /** 按屏幕坐标原样点一下，返回系统是否受理了这次注入。 */
+    boolean injectTapNow(int x, int y) {
+        try {
+            Path p = new Path();
+            p.moveTo(x, y);
+            GestureDescription.StrokeDescription st =
+                    new GestureDescription.StrokeDescription(p, 0, 60);
+            return dispatchGesture(new GestureDescription.Builder().addStroke(st).build(), null, null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** 供隐形热区转发滑动使用，避免起手落在热区上的手势被吃掉。 */
     void injectSwipe(int x1, int y1, int x2, int y2, int ms) {
         Path p = new Path();
@@ -652,3 +794,4 @@ public class AutoPlayService extends AccessibilityService {
     public int screenWidth() { return screenW; }
     public int screenHeight() { return screenH; }
 }
+

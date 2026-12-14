@@ -54,6 +54,19 @@ public class BottomMask {
     public static final int MIN_HEIGHT_PCT = 3;
     public static final int MAX_HEIGHT_PCT = 25;
 
+    /**
+     * 只算几何、不加窗口：让调用方能在"把遮罩摆回屏幕"之前，先把转发层摆好，
+     * 避免出现"遮罩已可见、转发层还没就位"的一瞬间——那一瞬间的点击会被系统丢掉。
+     */
+    public static void prepare(Context ctx, int heightPct) {
+        int screenH = currentScreenH(ctx);
+        int screenW = currentScreenW(ctx);
+        if (screenH <= 0) return;
+        lastScreenH = screenH;
+        lastScreenW = screenW;
+        lastHeightPct = Math.max(MIN_HEIGHT_PCT, Math.min(MAX_HEIGHT_PCT, heightPct));
+    }
+
     public static int currentHeightPx(Context ctx) {
         if (lastScreenH <= 0) return 0;
         return (int) (lastScreenH * lastHeightPct / 100f);
@@ -76,7 +89,8 @@ public class BottomMask {
     private static int lastHeightPct = DEFAULT_HEIGHT_PCT;
 
     public static boolean isShowing() {
-        return showing;
+        // 以"真的挂在窗口树上"为准：切后台回来时记账会和实际不一致
+        return showing && layers[0] != null && layers[0].isAttachedToWindow();
     }
 
     public static void show(Context ctx, int alphaPct, int heightPct) {
@@ -111,12 +125,27 @@ public class BottomMask {
             lp.width = screenW;
             lp.height = h;
             lp.y = y;
+            // 让路时把窗口 alpha 压到 0 了，恢复正常显示时必须抬回来
+            lp.alpha = WINDOW_ALPHA;
+            // 记账说挂着、实际已经不在树上（切后台/系统回收）→ 按没挂处理，重挂一次
+            if (added[i] && !layers[i].isAttachedToWindow()) added[i] = false;
             if (!added[i]) {
                 try {
                     wm.addView(layers[i], lp);
                     added[i] = true;
                     showing = true;
                 } catch (Throwable ignored) {
+                    // 之前 removeView 没成功会留下"已挂载"的僵尸状态，清一次再挂
+                    try {
+                        wm.removeViewImmediate(layers[i]);
+                    } catch (Throwable ignored2) {
+                    }
+                    try {
+                        wm.addView(layers[i], lp);
+                        added[i] = true;
+                        showing = true;
+                    } catch (Throwable ignored2) {
+                    }
                 }
             } else {
                 try {
@@ -128,11 +157,38 @@ public class BottomMask {
         }
     }
 
+    /**
+     * 让路：三层黑都设成全透明，但窗口一个都不摘。
+     * 摘/挂窗口是整套逻辑里最脆的动作（会留下"记账挂着、其实没挂"的僵死状态），
+     * 让路这种高频动作就别碰窗口了，改颜色即可，下一帧就见效。
+     */
+    public static void suspend() {
+        if (!showing) return;
+        for (int i = 0; i < LAYER_COUNT; i++) {
+            View v = layers[i];
+            if (v == null) continue;
+            v.setBackgroundColor(0x00000000);
+            // 只把颜色设透明还不够：窗口自身的 alpha 还是 0.8，系统的"遮挡触摸"判定
+            // 看的是窗口 alpha，过了 0.8 这张屏上的原生触摸会被直接丢掉。
+            // 让路期间必须把窗口 alpha 也压到 0，抖音才真正"裸"在手指下面。
+            if (lps[i] != null) {
+                lps[i].alpha = 0f;
+                if (added[i] && wm != null) {
+                    try {
+                        wm.updateViewLayout(v, lps[i]);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        curAlpha = -1;   // 让下次 show() 重新上色
+    }
+
     public static void hide() {
         for (int i = 0; i < LAYER_COUNT; i++) {
             if (added[i] && wm != null && layers[i] != null) {
                 try {
-                    wm.removeView(layers[i]);
+                    wm.removeViewImmediate(layers[i]);
                 } catch (Throwable ignored) {
                 }
             }
@@ -152,11 +208,17 @@ public class BottomMask {
         return (alpha << 24);
     }
 
+    /**
+     * 必须用"物理屏幕"高度（getRealMetrics），不能用 getMetrics。
+     * getMetrics 会把导航栏那条减掉：本机报 3088，而画面实际铺到 3200。
+     * 按 3088 摆遮罩，遮罩底边就悬在底栏图标上方 112px 处，底栏最下面那一条
+     * 既没被遮住、也不在转发层里——用户点那儿时既不撤罩也没人代点，就是"不灵"。
+     */
     private static int currentScreenH(Context ctx) {
         try {
             Display d = wm.getDefaultDisplay();
             DisplayMetrics dm = new DisplayMetrics();
-            d.getMetrics(dm);
+            d.getRealMetrics(dm);
             if (dm.heightPixels > 0) return dm.heightPixels;
         } catch (Throwable ignored) {
         }
@@ -167,7 +229,7 @@ public class BottomMask {
         try {
             Display d = wm.getDefaultDisplay();
             DisplayMetrics dm = new DisplayMetrics();
-            d.getMetrics(dm);
+            d.getRealMetrics(dm);
             if (dm.widthPixels > 0) return dm.widthPixels;
         } catch (Throwable ignored) {
         }
