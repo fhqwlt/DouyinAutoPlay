@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -26,16 +27,38 @@ public class MainActivity extends Activity {
     private Button btnA11y;
     private Button btnOverlay;
 
+    private boolean dark;
+    private int cText, cSub, cSub2, cLine, cPreview;
+
+    private void loadTheme() {
+        dark = getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("dark", false);
+        if (dark) {
+            cText = 0xFFE9F0F8; cSub = 0xFF8C99AB; cSub2 = 0xFF9AA6B5;
+            cLine = 0x2BFFFFFF; cPreview = 0xFF1A2230;
+        } else {
+            cText = 0xFF16202B; cSub = 0xFF5D6B7A; cSub2 = 0xFF6B7480;
+            cLine = 0x1F000000; cPreview = 0xFF2B2B2B;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        dark = getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("dark", false);
+        setTheme(dark ? R.style.AppThemeDark : R.style.AppTheme);
         super.onCreate(savedInstanceState);
         Prefs.ensureDefaults(this);
+        loadTheme();
         buildUi();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        boolean d = getSharedPreferences("cfg", MODE_PRIVATE).getBoolean("dark", false);
+        if (d != dark) {
+            recreate();
+            return;
+        }
         refresh();
     }
 
@@ -45,21 +68,48 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         ScrollView sv = new ScrollView(this);
+        sv.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                dark ? new int[]{0xFF0B1017, 0xFF121A26}
+                     : new int[]{0xFFF7F9FC, 0xFFE6ECF4}));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20), dp(28), dp(20), dp(28));
         sv.addView(root);
 
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView title = new TextView(this);
         title.setText(getString(R.string.app_name));
         title.setTextSize(24f);
-        title.setTextColor(0xFF15171C);
-        root.addView(title);
+        title.setTextColor(cText);
+        head.addView(title, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnSet = new TextView(this);
+        btnSet.setText("设置");
+        btnSet.setTextSize(13f);
+        btnSet.setTextColor(dark ? 0xFF5B9BFF : 0xFF2F7BEA);
+        btnSet.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable gs = new GradientDrawable();
+        gs.setCornerRadius(dp(12));
+        gs.setColor(dark ? 0x14FFFFFF : 0xCCFFFFFF);
+        gs.setStroke(Math.max(1, dp(1)), dark ? 0x2BFFFFFF : 0x1F000000);
+        btnSet.setBackground(gs);
+        btnSet.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        });
+        head.addView(btnSet);
+        root.addView(head);
 
         TextView sub = new TextView(this);
         sub.setText("进抖音可自动开「自动连播」（默认关）；长按右侧爱心也能手动切换");
         sub.setTextSize(14f);
-        sub.setTextColor(0xFF6B6F76);
+        sub.setTextColor(cSub);
         sub.setPadding(0, dp(4), 0, dp(24));
         root.addView(sub);
 
@@ -122,7 +172,7 @@ public class MainActivity extends Activity {
               + "· 图片、直播、广告不在连播覆盖范围内，抖音自己不会翻，这个工具也不代替你区分内容类型。"
         );
         tip.setTextSize(14f);
-        tip.setTextColor(0xFF3C4043);
+        tip.setTextColor(cSub2);
         tip.setLineSpacing(dp(4), 1f);
         tip.setPadding(0, dp(20), 0, dp(8));
         root.addView(tip);
@@ -134,7 +184,7 @@ public class MainActivity extends Activity {
         final SharedPreferences sp = getSharedPreferences("mask2", MODE_PRIVATE);
 
         View divider = new View(this);
-        divider.setBackgroundColor(0xFFE8EAED);
+        divider.setBackgroundColor(cLine);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
         dlp.topMargin = dp(24);
@@ -143,7 +193,7 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("自动化");
         title.setTextSize(18f);
-        title.setTextColor(0xFF15171C);
+        title.setTextColor(cText);
         title.setPadding(0, dp(16), 0, dp(4));
         root.addView(title);
 
@@ -151,7 +201,7 @@ public class MainActivity extends Activity {
         desc.setText("进抖音就自动替你把「自动连播」打开，不用每次自己长按。"
                 + "冷启动后抖音会把它复位成关闭，这一步就是每次进来补上。默认关闭，需要再打开。");
         desc.setTextSize(13f);
-        desc.setTextColor(0xFF6B6F76);
+        desc.setTextColor(cSub);
         desc.setLineSpacing(dp(3), 1f);
         root.addView(desc);
 
@@ -172,7 +222,7 @@ public class MainActivity extends Activity {
         TextView hzTitle = new TextView(this);
         hzTitle.setText("隐形热区");
         hzTitle.setTextSize(16f);
-        hzTitle.setTextColor(0xFF15171C);
+        hzTitle.setTextColor(cText);
         hzTitle.setPadding(0, dp(20), 0, dp(4));
         root.addView(hzTitle);
 
@@ -181,7 +231,7 @@ public class MainActivity extends Activity {
                 + "关掉后那块区域完全交还给抖音：短按、上滑、长按全是原生动作，"
                 + "屏幕上不会再有任何看不见的东西接你的触摸；代价是这里也不能再做长按切换。");
         hzDesc.setTextSize(13f);
-        hzDesc.setTextColor(0xFF6B6F76);
+        hzDesc.setTextColor(cSub);
         hzDesc.setLineSpacing(dp(3), 1f);
         root.addView(hzDesc);
 
@@ -220,7 +270,7 @@ public class MainActivity extends Activity {
         TextView n = new TextView(this);
         n.setText(label);
         n.setTextSize(16f);
-        n.setTextColor(0xFF15171C);
+        n.setTextColor(cText);
         row.addView(n, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -236,7 +286,7 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(12f);
-        t.setTextColor(0xFF80848A);
+        t.setTextColor(cSub2);
         t.setLineSpacing(dp(2), 1f);
         t.setPadding(0, dp(6), 0, 0);
         parent.addView(t);
@@ -246,7 +296,7 @@ public class MainActivity extends Activity {
         final SharedPreferences sp = getSharedPreferences("mask2", MODE_PRIVATE);
 
         View divider = new View(this);
-        divider.setBackgroundColor(0xFFE8EAED);
+        divider.setBackgroundColor(cLine);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
         dlp.topMargin = dp(24);
@@ -255,7 +305,7 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("底部防烧屏遮罩");
         title.setTextSize(18f);
-        title.setTextColor(0xFF15171C);
+        title.setTextColor(cText);
         title.setPadding(0, dp(16), 0, dp(4));
         root.addView(title);
 
@@ -263,7 +313,7 @@ public class MainActivity extends Activity {
         desc.setText("用纯黑盖住抖音底部那条 tab 栏。OLED 长期显示同一块画面会烧出残影，"
                 + "纯黑像素不发光，能把这块的老化压下来。遮罩本身不吃触摸，底下的按钮照常能点。");
         desc.setTextSize(13f);
-        desc.setTextColor(0xFF6B6F76);
+        desc.setTextColor(cSub);
         desc.setLineSpacing(dp(3), 1f);
         root.addView(desc);
 
@@ -282,7 +332,7 @@ public class MainActivity extends Activity {
         fake.setTextColor(0xFFEDEDED);
         fake.setTextSize(13f);
         fake.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        fake.setBackgroundColor(0xFF2B2B2B);
+        fake.setBackgroundColor(cPreview);
         fake.setPadding(0, 0, 0, dp(7));
         preview.addView(fake, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, pvH));
@@ -308,7 +358,7 @@ public class MainActivity extends Activity {
         TextView label = new TextView(this);
         label.setText("启用遮罩");
         label.setTextSize(16f);
-        label.setTextColor(0xFF15171C);
+        label.setTextColor(cText);
         row.addView(label, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -320,7 +370,7 @@ public class MainActivity extends Activity {
         // 不透明度
         final TextView alphaText = new TextView(this);
         alphaText.setTextSize(14f);
-        alphaText.setTextColor(0xFF3C4043);
+        alphaText.setTextColor(cSub2);
         alphaText.setPadding(0, dp(14), 0, 0);
         alphaText.setText("不透明度　" + sp.getInt("alpha", 80) + "%");
         root.addView(alphaText);
@@ -333,7 +383,7 @@ public class MainActivity extends Activity {
         // 高度
         final TextView hText = new TextView(this);
         hText.setTextSize(14f);
-        hText.setTextColor(0xFF3C4043);
+        hText.setTextColor(cSub2);
         hText.setPadding(0, dp(10), 0, 0);
         hText.setText("遮罩高度　" + hPct0 + "% 屏高");
         root.addView(hText);
@@ -348,7 +398,7 @@ public class MainActivity extends Activity {
                 + "高度默认 6%，正好一条 tab 栏；不同机型底部黑条高矮不一样，盖少了压不住，盖多了会吃掉画面，"
                 + "照预览调到刚好盖住那条黑条即可。横屏或全屏观看时遮罩会自动关掉，回到竖屏自己恢复。改完回抖音看实际效果。");
         note.setTextSize(12f);
-        note.setTextColor(0xFF80848A);
+        note.setTextColor(cSub2);
         note.setLineSpacing(dp(2), 1f);
         root.addView(note);
 
@@ -361,7 +411,7 @@ public class MainActivity extends Activity {
         TextView ltLabel = new TextView(this);
         ltLabel.setText("触摸让路");
         ltLabel.setTextSize(16f);
-        ltLabel.setTextColor(0xFF15171C);
+        ltLabel.setTextColor(cText);
         ltRow.addView(ltLabel, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -375,7 +425,7 @@ public class MainActivity extends Activity {
                 + "3 秒没再碰，遮罩按上面的开关状态自己回来（你关着遮罩就不会回来）。\n"
                 + "关掉：遮罩一直盖着，每次点击都由无障碍代你点过去，偶尔会有半拍延迟。");
         ltNote.setTextSize(12f);
-        ltNote.setTextColor(0xFF80848A);
+        ltNote.setTextColor(cSub2);
         ltNote.setLineSpacing(dp(2), 1f);
         root.addView(ltNote);
 
@@ -454,7 +504,7 @@ public class MainActivity extends Activity {
         TextView n = new TextView(this);
         n.setText(name);
         n.setTextSize(16f);
-        n.setTextColor(0xFF15171C);
+        n.setTextColor(cText);
         row.addView(n, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -508,3 +558,4 @@ public class MainActivity extends Activity {
         return false;
     }
 }
+

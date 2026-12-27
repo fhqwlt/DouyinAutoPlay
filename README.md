@@ -8,7 +8,9 @@
 
 不需要 root，不需要 Xposed，只有一个无障碍服务 + 几层悬浮窗。
 
-安装包：`DouyinAutoPlay-v1.39.apk`（minSdk 26 / targetSdk 34，已签名，约 41 KB）
+安装包：`DouyinAutoPlay-v1.40.apk`（minSdk 26 / targetSdk 34，已签名，约 275 KB）
+
+v1.40 起左下角有「设置」入口：可切浅色/深色主题，关于里写了作者与 GitHub 主页，附自愿赞助的收款码（可一键按原图保存到相册）。
 
 版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 

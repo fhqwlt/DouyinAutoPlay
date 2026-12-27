@@ -6,6 +6,15 @@
 
 ---
 
+## v1.40 — 设置页、深浅主题、赞助码
+
+- 新增 `SettingsActivity`：外观（浅色 / 深色）、关于（作者 fhqwlt、GitHub 主页、检查更新、版本号）、自愿赞助（微信收款码 + 按原始字节保存到相册）。
+- 新增 `res/values/styles.xml`：`AppTheme` / `AppThemeDark`，显式指定 `colorAccent`、`colorControlActivated`、`colorPrimary`（浅 `#2F7BEA`、深 `#5B9BFF`），不再被厂商主题的橙色 accent 污染。
+- 主界面改成整窗渐变底（浅 `#F7F9FC→#E6ECF4`、深 `#0B1017→#121A26`），分区只用 1px 细线，不再出现一块一块的色卡。
+- 浅色下状态栏图标改为深色（`windowLightStatusBar`）。
+- 从设置页切主题返回主页会 `recreate()` 重建，颜色即时生效。
+- 包体积从 ~41 KB 变成 ~275 KB，主要是内置了收款码原图（1573×2142）。
+
 ## v1.39 — 默认值调整：自动开连播默认关、遮罩热区默认关
 
 | 开关 | 1.38 默认 | 1.39 默认 |
